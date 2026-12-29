@@ -1,0 +1,20 @@
+namespace notify
+
+pub enum MailError { Rejected, Down }
+pub service Mailer { fn send(text: str) fails { MailError } }
+pub layer Mailer.Fake: Mailer {
+    fn send(text: str) fails { MailError } { if text.contains("order 13") { fail .Down } }
+}
+
+@derive(events.AfterCommit)
+pub fn send_confirmation(e: orders.OrderPlaced) needs { Mailer } fails { MailError } {
+    Mailer.send("order ${e.id} confirmed")?
+}
+
+@derive(events.AfterCommit)
+pub fn count_order(_e: orders.OrderPlaced) {}
+
+@derive(events.Independent)
+pub fn log_attempt(e: orders.OrderPlaced) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("attempt ${e.id}") }
+
+pub bundle Module = { Mailer.Fake, send_confirmation.Listener, count_order.Listener, log_attempt.Listener }

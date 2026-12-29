@@ -1,0 +1,161 @@
+diff -ruN -x experiments -x docs lib-before-m2/events/bus.blood B/events/bus.blood
+--- lib-before-m2/events/bus.blood	2026-12-29 11:17:54.958568100 +0100
++++ B/events/bus.blood	2026-12-29 11:28:01.655315100 +0100
+@@ -93,13 +93,18 @@
+     let _ = sql"UPDATE event_publication SET status = 'processed', error = '' WHERE id = ${p.id}".exec()?
+ }
+ 
++@derive(tx.Transactional)
++fn record_error(id: i64, error: str) needs { sql.Db } fails { sql.Error } {
++    let _ = sql"UPDATE event_publication SET status = 'error', error = $error WHERE id = $id".exec()?
++}
++
+ /// Delivers every pending publication and records how each listener ended.
+ pub fn deliver_pending() -> u64 needs { Listeners, EventPublisher, sql.Db, tx.Scope } fails { sql.Error } {
+     let rows = sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE status = 'pending' ORDER BY id".query_as<Publication>()?
+     for p in rows {
+         let error = try { attempt.in_tx(p)?; "" } catch { Failed { error, .. } => error, e => "sql.$e" }
+         if error != "" {
+-            let _ = sql"UPDATE event_publication SET status = 'error', error = $error WHERE id = ${p.id}".exec()?
++            record_error.in_tx(p.id, error)?
+         }
+     }
+     rows.len()
+diff -ruN -x experiments -x docs lib-before-m2/events/tx.blood B/events/tx.blood
+--- lib-before-m2/events/tx.blood	2026-12-29 11:17:54.989648000 +0100
++++ B/events/tx.blood	2026-12-29 11:28:01.654314400 +0100
+@@ -33,6 +33,11 @@
+     for i in 0..frames.len() { if frames[i].job == me { return .Some(i) } }
+     .None
+ }
++/// A write with no open transaction in this task is refused. That also stops a task forked inside a transaction.
++pub fn only_reads(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope, read: bool) fails { sql.Error } {
++    if !read && scope is .Auto && !in_transaction(frames) { fail sql.Error.Transaction }
++}
++pub fn all_reads(ops: [sql.BatchOp]) -> bool { for op in ops { if !(op.kind is .Query) { return false } }; true }
+ /// Where a call must run: `Auto` means the open transaction of this task, if any.
+ pub fn joined(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> sql.TxScope {
+     frames.with(|mut all: Vec<Frame>| -> sql.TxScope {
+@@ -130,8 +135,8 @@
+     let frames: std.sync.Mutex<Vec<Frame>> = no_frames()
+ 
+     fn dialect() -> sql.Dialect { sql.Db.dialect() }
+-    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(joined(frames, scope), kind, s, params, stmt_id)? }
+-    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(joined(frames, scope), ops)? }
++    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { only_reads(frames, scope, kind is .Query)?; sql.Db.run(joined(frames, scope), kind, s, params, stmt_id)? }
++    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { only_reads(frames, scope, all_reads(ops))?; sql.Db.run_batch(joined(frames, scope), ops)? }
+     fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(joined_id(frames, id), op, seq)? }
+     fn exec_script(s: str) fails { sql.Error } { if in_transaction(frames) { fail sql.Error.Usage }; sql.Db.exec_script(s)? }
+     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { join_begin(frames, mode)? }
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/domain.blood B/library_tests/domain.blood
+--- lib-before-m2/library_tests/domain.blood	2026-12-29 11:17:55.230358800 +0100
++++ B/library_tests/domain.blood	2026-12-29 11:28:01.652315400 +0100
+@@ -18,6 +18,21 @@
+     fn record(id: i64) fails { sql.Error } { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
+ }
+ 
++/// The same repository, but its write runs in another task.
++pub layer Audit.Timed: Audit needs { sql.Db, std.tasks.Tasks } {
++    fn record(id: i64) fails { sql.Error } {
++        try { with_timeout(std.time.millis(8000)) { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? } } catch { std.tasks.Timeout {} => fail sql.Error.Internal, e => fail e }
++    }
++}
++pub layer Audit.Forked: Audit needs { sql.Db, std.tasks.Tasks } {
++    fn record(id: i64) fails { sql.Error } {
++        scope {
++            let t = fork { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
++            std.tasks.Task.join(move t)?
++        }
++    }
++}
++
+ @derive(events.InTransaction)
+ pub fn reserve_stock(e: OrderPlaced) needs { sql.Db } fails { OutOfStock, sql.Error } {
+     let changed = sql"UPDATE stock SET qty = qty - ${e.qty} WHERE qty >= ${e.qty}".exec()?
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/pg_tests.blood B/library_tests/pg_tests.blood
+--- lib-before-m2/library_tests/pg_tests.blood	2026-12-29 11:17:55.199737700 +0100
++++ B/library_tests/pg_tests.blood	2026-12-29 11:28:01.653315400 +0100
+@@ -89,11 +89,11 @@
+     }
+ }
+ @tag("postgres")
+-test "pg: after losing the connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost connection", "transfusion_test_only_lost", "")? == "error left=0 write=1 noted=no rolled=boom:0 committed=ok:1" } }
++test "pg: after losing the connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost connection", "transfusion_test_only_lost", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
+ @tag("postgres")
+-test "pg: after a cancellation during a statement" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled statement", "transfusion_test_only_statement", "")? == "error left=0 write=1 noted=no rolled=boom:0 committed=ok:1" } }
++test "pg: after a cancellation during a statement" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled statement", "transfusion_test_only_statement", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
+ @tag("postgres")
+-test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=1 noted=no rolled=boom:0 committed=ok:1" } }
++test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
+ @tag("postgres")
+ test "pg: the joining layer refuses a database provided apart" {
+     provide { std.sys.Host, tx.AfterCommit.None } {
+@@ -101,3 +101,7 @@
+         assert r == "sql Error.Usage"
+     }
+ }
++@tag("postgres")
++test "pg: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("repository with a timeout", "transfusion_test_repository_with_a_timeout", "")? == expected("repository with a timeout") } }
++@tag("postgres")
++test "pg: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("repository that forks", "transfusion_test_repository_that_forks", "")? == expected("repository that forks") } }
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/scenarios.blood B/library_tests/scenarios.blood
+--- lib-before-m2/library_tests/scenarios.blood	2026-12-29 11:17:55.197737800 +0100
++++ B/library_tests/scenarios.blood	2026-12-29 11:28:01.652315400 +0100
+@@ -23,10 +23,12 @@
+         "after failed commit" => "${late_order()} ${left()} ${usable()}"
+         "after cancellation" => "${cancelled()} ${left()} ${usable()}"
+         "after timeout" => "${timed_out()} ${left()} ${usable()} ${Notes.all()}"
++        "repository with a timeout" => provide { Audit.Timed } { "${auditing(true)} ${state()?} | ${auditing(false)} ${state()?}" }
++        "repository that forks" => provide { Audit.Forked } { "${auditing(true)} ${state()?} | ${auditing(false)} ${state()?}" }
+         _ => "no such scenario"
+     }
+ }
+-const USABLE: str = "write=1 noted=no rolled=boom:0 committed=ok:1"
++const USABLE: str = "write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1"
+ pub fn expected(name: str) -> str {
+     match name {
+         "rollback" => "boom orders=0 stock=100 audit=0 publications=0"
+@@ -47,6 +49,8 @@
+         "after failed commit" => "sql Error.ForeignKeyViolation left=0 $USABLE"
+         "after cancellation" => "stopped same=true left=0 $USABLE"
+         "after timeout" => "timeout left=0 $USABLE [inside: stopped noted=no][events.published=1 orders=1 publications=1]"
++        "repository with a timeout" => "sql Error.Transaction orders=0 stock=100 audit=0 publications=0 | sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
++        "repository that forks" => "sql Error.Transaction orders=0 stock=100 audit=0 publications=0 | sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
+         _ => "?"
+     }
+ }
+@@ -161,3 +165,11 @@
+         "ok"
+     } catch { std.tasks.Timeout {} => "timeout" }
+ }
++
++/// The write goes through a repository, and then the use case fails or not.
++@derive(tx.Transactional)
++fn audited(boom: bool) needs { Audit } fails { sql.Error, Boom } {
++    Audit.record(1)?
++    if boom { fail Boom {} }
++}
++fn auditing(boom: bool) -> str needs { sql.Db, tx.Scope, Audit } { try { audited.in_tx(boom)?; "ok" } catch { Boom {} => "boom", e => "sql $e" } }
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/sqlite_tests.blood B/library_tests/sqlite_tests.blood
+--- lib-before-m2/library_tests/sqlite_tests.blood	2026-12-29 11:17:55.227360500 +0100
++++ B/library_tests/sqlite_tests.blood	2026-12-29 11:28:01.653315400 +0100
+@@ -44,3 +44,5 @@
+         }
+     }
+ }
++test "sqlite: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("repository with a timeout")? == expected("repository with a timeout") } }
++test "sqlite: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("repository that forks")? == expected("repository that forks") } }
+diff -ruN -x experiments -x docs lib-before-m2/tx_pg/open.blood B/tx_pg/open.blood
+--- lib-before-m2/tx_pg/open.blood	2026-12-29 11:17:55.234359100 +0100
++++ B/tx_pg/open.blood	2026-12-29 11:28:01.654314400 +0100
+@@ -7,8 +7,8 @@
+     let frames: std.sync.Mutex<Vec<tx.Frame>> = tx.no_frames()
+ 
+     fn dialect() -> sql.Dialect { .Postgres }
+-    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { provide { sql.pg.Pooled(pool) } { sql.Db.run(tx.joined(frames, scope), kind, s, params, stmt_id)? } }
+-    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { provide { sql.pg.Pooled(pool) } { sql.Db.run_batch(tx.joined(frames, scope), ops)? } }
++    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { tx.only_reads(frames, scope, kind is .Query)?; provide { sql.pg.Pooled(pool) } { sql.Db.run(tx.joined(frames, scope), kind, s, params, stmt_id)? } }
++    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { tx.only_reads(frames, scope, tx.all_reads(ops))?; provide { sql.pg.Pooled(pool) } { sql.Db.run_batch(tx.joined(frames, scope), ops)? } }
+     fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { provide { sql.pg.Pooled(pool) } { sql.Db.run_savepoint(tx.joined_id(frames, id), op, seq)? } }
+     fn exec_script(s: str) fails { sql.Error } { if tx.in_transaction(frames) { fail sql.Error.Usage }; provide { sql.pg.Pooled(pool) } { sql.Db.exec_script(s)? } }
+     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { provide { sql.pg.Pooled(pool) } { tx.join_begin(frames, mode)? } }

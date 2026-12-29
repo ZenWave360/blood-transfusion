@@ -1,0 +1,23 @@
+namespace app
+
+test "sqlite: repository listed before the joining layer, same provide" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Open("/tmp/t30.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t30.db", busy_ms: 300), Audit.Sql, tx.Joining, Rest } {
+            let got = below()?
+            assert got == "boom orders=0 stock=10 publications=0 audit=0"
+        }
+    }
+}
+
+test "sqlite: repository in an outer provide: fails and writes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Open("/tmp/t31.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t31.db", busy_ms: 300), Audit.Sql } { provide { tx.Joining, Rest } {
+            let got = below()?
+            assert got == "sql.Error.Busy orders=0 stock=10 publications=0 audit=0"
+        } }
+    }
+}

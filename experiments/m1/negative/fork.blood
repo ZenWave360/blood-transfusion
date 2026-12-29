@@ -1,0 +1,6 @@
+/// Must not compile with design B: a forked task would write outside the transaction.
+namespace app
+@derive(tx.Transactional)
+fn forks() needs { sql.Db, std.tasks.Tasks } fails { sql.Error } {
+    let _ = scope { let t = fork { 1u64 }; std.tasks.Task.join_ok(move t) }
+}

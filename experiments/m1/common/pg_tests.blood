@@ -1,0 +1,152 @@
+namespace app
+
+const PG_LOG: str = "CREATE TABLE event_publication(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, listener TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL)"
+/// Tests run in parallel, so each one has its own database.
+pub fn pg_url(db: str) -> str { "postgres://postgres:probe@127.0.0.1:5432/$db" }
+fn clean() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("DROP TABLE IF EXISTS event_publication; DROP TABLE IF EXISTS orders; DROP TABLE IF EXISTS stock; DROP TABLE IF EXISTS audit; DROP TABLE IF EXISTS shipments")?
+}
+
+test "pg: publisher outside: a forced rollback leaves nothing" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t0"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t0"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = rollback()?
+                assert "$got signals=${Log.all()}" == "boom orders=0 stock=10 publications=0 signals="
+            }
+        }
+    }
+}
+
+test "pg: repository provided outside: its write rolls back too" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t1"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t1"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = repository_rollback()?
+                assert "$got signals=${Log.all()}" == "boom audit=0 signals="
+            }
+        }
+    }
+}
+
+test "pg: a synchronous listener failure rolls everything back" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t2"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t2"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = listener_fails()?
+                assert "$got signals=${Log.all()}" == "app.OutOfStock orders=0 stock=10 publications=0 signals="
+            }
+        }
+    }
+}
+
+test "pg: commit keeps everything; the signal fires once and sees it" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t3"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t3"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = commit()?
+                assert "$got signals=${Log.all()}" == "ok orders=1 stock=6 publications=1 audit=1 signals=[notes=1 orders=1 publications=1]"
+            }
+        }
+    }
+}
+
+test "pg: a dispatched listener that fails leaves no write and no new event" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t4"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t4"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = dispatching(13)?
+                assert "$got signals=${Log.all()}" == "ok ran error shipments=0 publications=1 signals=[notes=1 orders=1 publications=1]"
+            }
+        }
+    }
+}
+
+test "pg: a dispatched listener that succeeds commits all at once, and signals" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t5"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t5"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = dispatching(1)?
+                assert "$got signals=${Log.all()}" == "ok ran processed shipments=1 publications=2 signals=[notes=1 orders=1 publications=1][notes=1 orders=1 publications=2]"
+            }
+        }
+    }
+}
+
+test "pg: nested: a caught inner failure keeps the outer work and one signal" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t6"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t6"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = nesting(false)?
+                assert "$got signals=${Log.all()}" == "ok orders=1 stock=9 publications=1 signals=[notes=1 orders=1 publications=1]"
+            }
+        }
+    }
+}
+
+test "pg: nested: an outer failure undoes all and sends no signal" {
+    provide { std.sys.Host } {
+        let one = sql.pg.Pool.open_url(pg_url("t7"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t7"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = nesting(true)?
+                assert "$got signals=${Log.all()}" == "boom orders=0 stock=10 publications=0 signals="
+            }
+        }
+    }
+}

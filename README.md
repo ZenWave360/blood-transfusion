@@ -1,0 +1,83 @@
+# Event bus en Blood: API de suscripción
+
+Prototipo comprobado con Blood 0.0.25, SQLite y PostgreSQL 16.3, en Linux x86-64. Repositorio de Blood leído en el commit `339c55a` (2026-12-28).
+
+```sh
+blood pkg lock && blood check
+blood test --skip-tag postgres    # sin servidor
+./test_pg.sh                      # arranca un PostgreSQL temporal en Docker
+./library_tests/refused.sh        # usos incorrectos que no deben compilar
+blood run app.main
+```
+
+## Idea
+
+Una capa que envuelve su propio servicio (`layer X: S needs { S }`) se encadena con las demás dentro de un `provide`. Cada listener es una de esas capas sobre `events.Listeners`. La cadena de capas hace de registro, y el compilador comprueba las dependencias de cada listener.
+
+## Alternativa A: solo lenguaje, un servicio por evento
+
+Comprobada aparte. Vale para listeners síncronos. No necesita librería ni JSON.
+
+```blood
+pub service OnOrderPlaced { fn on(e: OrderPlaced) fails { OutOfStock } }
+pub layer OnOrderPlaced.None: OnOrderPlaced { fn on(e: OrderPlaced) {} }
+
+pub layer ReserveStock: OnOrderPlaced needs { OnOrderPlaced, Stock } {
+    fn on(e: OrderPlaced) fails { OutOfStock } {
+        if !Stock.reserve(e.id, e.qty) { fail OutOfStock { id: e.id } }
+        OnOrderPlaced.on(e)?   // llama al siguiente; si se olvida, la cadena se corta
+    }
+}
+```
+
+En contra: hay que repetir la llamada al siguiente, el servicio del evento fija los errores de todos los listeners, y no hay identidad de listener para guardar un estado.
+
+## Alternativa B: `@derive` sobre la función (la de este prototipo)
+
+```blood
+@derive(events.AfterCommit)
+pub fn send_confirmation(e: orders.OrderPlaced) needs { Mailer } fails { MailError } {
+    Mailer.send("order ${e.id} confirmed")?
+}
+pub bundle Module = { Mailer.Fake, send_confirmation.Listener }
+```
+
+El deriver lee la firma (evento, `needs`, `fails`) y genera la capa `send_confirmation.Listener`.
+
+| Derive | Cuándo se ejecuta | Si falla |
+|---|---|---|
+| `events.InTransaction` | dentro de la transacción, el publicador espera | rollback |
+| `events.AfterCommit` | en el worker, tras el commit | estado `error` |
+| `events.Independent` | en el worker, haya commit o rollback | se registra en `std.Log`, sin estado guardado |
+
+## Alternativa C: un servicio de listeners por módulo (sin comprobar)
+
+Sería el estilo de `@derive(http.Api)`: un `service` con una operación por listener y el modo como atributo de cada operación. El módulo registraría una sola capa. A cambio, el código de cada listener queda separado de su declaración, en otra capa.
+
+## Qué da cada parte
+
+| | |
+|---|---|
+| Blood hoy | `needs`/`fails`, capas encadenadas, `bundle`, `@derive` sobre funciones que genera capas, `sql.tx_write`, `sql.InTx`, `std.tasks` |
+| Librería (`events/`, unas 500 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
+| Herramienta externa | registro automático: `gen_listeners.sh` escribe un bundle por módulo |
+| Cambio en el compilador | que un deriver enumere los listeners de todo el programa: solo ve su propio destino y lo que este alcanza |
+
+El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una lista funciones con `needs`. El registro clásico `Map<Tipo, List<Handler>>` no se puede escribir.
+
+## Transacciones declarativas
+
+`@derive(tx.Transactional)` sobre una función genera `<nombre>.in_tx`: abre la transacción, ejecuta la función y hace commit o rollback. Todo lo provisto encima de la capa que se une a la transacción (publicador, listeners, repositorios) participa en ella.
+
+- PostgreSQL: `provide { tx.pg.Open(config), tx.AfterCommit.None, Modules }`. SQLite: `provide { sql.sqlite.Open(ruta, .{}), tx.Joining, tx.AfterCommit.None, Modules }`.
+- Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
+- Cualquier error tipado hace rollback.
+- Publicar fuera de una transacción no compila.
+- Una tarea lanzada con `fork` no se une a la transacción. Ver los límites en la [especificación](docs/spec.md).
+
+## Límites
+
+- **Un listener que no está en el bundle no se ejecuta y nadie avisa.** Ni `blood check` ni `blood lint` lo detectan. `gen_listeners.sh` lo cubre.
+- **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
+- **Entrega al menos una vez.** El trabajo del listener y su cambio de estado van en la misma transacción, pero un efecto externo puede repetirse.
+- **Sin hacer:** varios workers, reintentos y recuperación. El nombre del tipo del evento queda guardado, así que renombrarlo rompe las filas pendientes.

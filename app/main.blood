@@ -1,0 +1,48 @@
+namespace app
+
+/// Everything above the database. The listeners are provided once, and join whatever transaction is open.
+pub bundle Modules = { tx.Joining, tx.AfterCommit.None, events.Listeners.None, inventory.Module, notify.Module, events.EventPublisher.Transactional }
+
+/// One use case, one transaction. It does not know who listens.
+fn place_order(id: i64, qty: i64) needs { sql.Db, tx.Scope, events.EventPublisher } fails { sql.Error, events.Failed } {
+    orders.place.in_tx(id, qty)?
+}
+
+/// Prints warnings and errors.
+pub layer Log.Stderr: std.Log needs { std.sys.Stdio } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Warn.severity() }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { std.sys.Stdio.eprintln(msg) }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+fn worker(stop: std.tasks.CancelToken) needs { events.Listeners, events.EventPublisher, events.Detached, sql.Db, tx.Scope, std.Log, std.tasks.Tasks } {
+    while !stop.is_cancelled() {
+        let _ = events.deliver_detached()
+        let _ = events.deliver_pending() ?? 0
+        std.tasks.sleep(std.time.millis(20)) ?? break
+    }
+}
+fn demo(id: i64, qty: i64) needs { sql.Db, tx.Scope, events.EventPublisher, std.sys.Stdio } {
+    let out = try { place_order(id, qty)?; "committed" } catch { events.Failed { error, .. } => error, _ => "sql error" }
+    std.sys.Stdio.eprintln("order $id: $out")
+}
+pub fn main() fails { sql.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, events.Detached.Memory, Log.Stderr, Modules } {
+        sql.exec_script(events.SCHEMA)?
+        sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE stock(qty INTEGER NOT NULL); INSERT INTO stock VALUES(10)")?
+        scope {
+            let stop = std.tasks.scope_token()
+            let w = fork { worker(stop) }
+            demo(1, 4)
+            demo(13, 4)
+            demo(3, 50)
+            std.tasks.sleep(std.time.millis(300)) ?? ()
+            stop.cancel()
+            let _ = std.tasks.Task.join(move w)
+        }
+        for p in sql"SELECT id, listener, kind, payload, status, error FROM event_publication ORDER BY id".query_as<events.Publication>()? {
+            std.sys.Stdio.eprintln("${p.id} ${p.listener} ${p.status} ${p.error}")
+        }
+    }
+}

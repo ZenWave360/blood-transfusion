@@ -1,0 +1,5 @@
+a transactional function cannot start tasks
+namespace library_tests
+/// A forked task would write outside the transaction.
+@derive(tx.Transactional)
+fn forks() needs { sql.Db, std.tasks.Tasks } fails { sql.Error } { scope { let t = fork { 1u64 }; let _ = std.tasks.Task.join_ok(move t) } }

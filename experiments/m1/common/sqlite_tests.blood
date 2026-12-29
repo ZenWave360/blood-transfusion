@@ -1,0 +1,91 @@
+namespace app
+
+const SQLITE_LOG: str = "CREATE TABLE event_publication(id INTEGER PRIMARY KEY, listener TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL)"
+
+test "sqlite: publisher outside: a forced rollback leaves nothing" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t0.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t0.db", .{}), Wiring } {
+            let got = rollback()?
+            assert "$got signals=${Log.all()}" == "boom orders=0 stock=10 publications=0 signals="
+        }
+    }
+}
+
+test "sqlite: repository provided outside: its write rolls back too" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t1.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t1.db", .{}), Wiring } {
+            let got = repository_rollback()?
+            assert "$got signals=${Log.all()}" == "boom audit=0 signals="
+        }
+    }
+}
+
+test "sqlite: a synchronous listener failure rolls everything back" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t2.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t2.db", .{}), Wiring } {
+            let got = listener_fails()?
+            assert "$got signals=${Log.all()}" == "app.OutOfStock orders=0 stock=10 publications=0 signals="
+        }
+    }
+}
+
+test "sqlite: commit keeps everything; the signal fires once and sees it" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t3.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t3.db", .{}), Wiring } {
+            let got = commit()?
+            assert "$got signals=${Log.all()}" == "ok orders=1 stock=6 publications=1 audit=1 signals=[notes=1 orders=1 publications=1]"
+        }
+    }
+}
+
+test "sqlite: a dispatched listener that fails leaves no write and no new event" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t4.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t4.db", .{}), Wiring } {
+            let got = dispatching(13)?
+            assert "$got signals=${Log.all()}" == "ok ran error shipments=0 publications=1 signals=[notes=1 orders=1 publications=1]"
+        }
+    }
+}
+
+test "sqlite: a dispatched listener that succeeds commits all at once, and signals" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t5.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t5.db", .{}), Wiring } {
+            let got = dispatching(1)?
+            assert "$got signals=${Log.all()}" == "ok ran processed shipments=1 publications=2 signals=[notes=1 orders=1 publications=1][notes=1 orders=1 publications=2]"
+        }
+    }
+}
+
+test "sqlite: nested: a caught inner failure keeps the outer work and one signal" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t6.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t6.db", .{}), Wiring } {
+            let got = nesting(false)?
+            assert "$got signals=${Log.all()}" == "ok orders=1 stock=9 publications=1 signals=[notes=1 orders=1 publications=1]"
+        }
+    }
+}
+
+test "sqlite: nested: an outer failure undoes all and sends no signal" {
+    provide { std.sys.Host, sql.sqlite.Open("/tmp/t7.db", .{}), Log.Memory, Seen } {
+        tables()?
+        sql.exec_script(SQLITE_LOG)?
+        provide { sql.sqlite.Open("/tmp/t7.db", .{}), Wiring } {
+            let got = nesting(true)?
+            assert "$got signals=${Log.all()}" == "boom orders=0 stock=10 publications=0 signals="
+        }
+    }
+}

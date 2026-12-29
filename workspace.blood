@@ -1,0 +1,8 @@
+Workspace {
+    members: ["events", "tx_pg", "orders", "inventory", "notify", "app", "library_tests"]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

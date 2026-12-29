@@ -1,0 +1,7 @@
+/// Must not compile: with a layer that opens the database, nothing below it has a `sql.Db`.
+namespace app
+test "a repository below the opening layer" {
+    provide { std.sys.Host, tx.AfterCommit.None, Audit.Sql } {
+        provide { tx.pg.Open(tx.pg.config("postgres://x@127.0.0.1/x")?), Wiring } { Audit.record(1)? }
+    }
+}

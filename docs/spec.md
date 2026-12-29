@@ -1,0 +1,197 @@
+# Transfusion: specification
+
+Status: draft. Target: Blood 0.0.25. "Transfusion" is a working name.
+
+Sections 1 to 7 describe v0.1, the target. Section 8 lists where the prototype differs from it today. Those differences are known work, not conflicts.
+
+The full design of the publication log is in [event-publication-registry.md](event-publication-registry.md).
+
+## 1. Problem
+
+In a modular monolith, modules must react to each other without knowing each other. Some reactions must succeed or fail with the original operation. Others must happen only after it commits, and must not get lost. Spring solves this with `@Transactional` and Spring Modulith. This library solves it with Blood's own mechanisms: layers, `needs`, `fails` and `@derive`.
+
+It is a general-purpose library. Its first consumer is a ZenWave template project on PostgreSQL, but nothing in the library may depend on that project.
+
+## 2. Scope of v0.1
+
+In scope: declarative transactions on functions, including read-only ones, typed events, three listener modes, a publication log with a status per event and listener, retries, recovery of interrupted publications, SQLite, PostgreSQL, several application instances on one PostgreSQL database.
+
+Out of scope: external brokers, exactly-once delivery, automatic discovery of listeners by the compiler.
+
+One library, two namespaces:
+- `tx`: transaction demarcation. It does not know `events`.
+- `events`: publishing, listeners, publication log and delivery. It may use `tx`.
+
+## 3. Public API
+
+An event is a plain typed struct. A module publishes it without knowing its listeners:
+
+```blood
+@derive(std.Json, events.Event)
+pub struct OrderPlaced { pub id: i64, pub qty: i64 }
+
+events.publish(OrderPlaced { id, qty })?
+```
+
+A listener is a public function with exactly one parameter, the event. Its signature declares its dependencies and errors. The derive chooses the mode. Each module exports its listeners in a bundle:
+
+```blood
+@derive(events.AfterCommit)
+pub fn send_confirmation(e: orders.OrderPlaced) needs { Mailer } fails { MailError } {
+    Mailer.send("order ${e.id} confirmed")?
+}
+
+pub bundle Module = { Mailer.Fake, send_confirmation.Listener }
+```
+
+A transactional function gets a generated `in_tx` variant:
+
+```blood
+@derive(tx.Transactional)
+pub fn place(id: i64) needs { sql.Db, tx.Current, events.EventPublisher } fails { sql.Error, events.Failed } { ... }
+
+place.in_tx(1)?
+```
+
+Only `in_tx` provides `tx.Current`, and `events.publish` needs it.
+
+The database is provided with a layer that joins the open transaction. Listeners and repositories go above it, once:
+- PostgreSQL: `tx.pg.Open(config)`, which opens the database itself.
+- SQLite: `sql.sqlite.Open(path, .{}), tx.Joining`.
+- Both need a `tx.AfterCommit` layer. `tx.AfterCommit.None` ignores the signal.
+
+## 4. Listener modes
+
+| Derive | Runs | Publisher waits | On failure |
+|---|---|---|---|
+| `events.InTransaction` | inside the publishing transaction | yes | the error reaches the publisher |
+| `events.AfterCommit` | in the dispatcher, after the outermost commit, by default in its own transaction | no | status `FAILED`, then retried |
+| `events.Independent` | in the dispatcher, as soon as it is free | no | logged, no stored status |
+
+- **InTransaction.** The error rolls the transaction back when it leaves the transactional function. If the use case catches it and continues, nothing rolls back.
+- **AfterCommit.** If the transaction rolls back, the listener never receives the event. A listener with slow external effects can explicitly opt out of its transaction. Its status change is then committed separately.
+- **Independent.** It may run before the transaction ends, so it must not assume that the publisher's data exists. If it needs that data, use `AfterCommit`. Its queue is in memory and is lost on restart.
+- `AfterCommit` and `Independent` listeners are queued before `InTransaction` ones run. A synchronous failure cannot stop an independent listener.
+
+## 5. Publication log
+
+One row per event and `AfterCommit` listener, written in the publishing transaction. A rollback also removes the row. The registry document calls the listener a "subscriber".
+
+| Status | Meaning |
+|---|---|
+| `PUBLISHED` | registered, not attempted yet |
+| `PROCESSING` | claimed by one attempt, under a lease |
+| `COMPLETED` | the listener's writes and this status were committed together |
+| `FAILED` | the attempt failed, the payload could not be decoded, or the row became stale |
+| `RESUBMITTED` | scheduled again by the retry policy |
+| `ABANDONED` | given up; no automatic retry |
+
+- **Claim.** A separate transaction counts the attempt, sets the lease and a token, and commits before the listener runs.
+- **Completion.** By default the listener's transaction marks the row `COMPLETED` only if its token still matches. Otherwise it rolls back.
+- **Trap.** A trap, such as an index out of range, ends the process and cannot be caught. The lease expires, which counts as a failed attempt. The row becomes `FAILED`, and after a configured maximum of attempts it becomes `ABANDONED`. One bad event cannot crash the application forever.
+- **Unknown listener.** An instance claims only the listeners it knows. It leaves other rows untouched and reports them.
+- **Delivery** is at least once, so listeners must tolerate repetition of external effects.
+
+Normal path, without polling for committed events:
+- Publishing stores the row and remembers its id in memory, inside the transaction.
+- After the outermost commit, the ids go to an in-memory queue. A rollback sends nothing. A nested commit sends nothing by itself.
+- The dispatcher blocks on the queue and claims each row by id. If the claim fails, it does nothing.
+- A full queue does not block or fail a transaction that already committed. Recovery picks up those rows.
+
+Retention of `COMPLETED` rows is configurable: keep them, or delete them after a given age. Archiving is out of scope for v0.1.
+
+Recovery path, on startup and at a low configurable frequency, enabled by default:
+- `FAILED` rows whose `next_attempt_at` is due.
+- Stale rows in `PUBLISHED`, `PROCESSING` or `RESUBMITTED`. A stale `PUBLISHED` row does not count as an attempt.
+
+`last_error` is always a qualified name. The fields of the error are not stored.
+- Struct error: its type, such as `inventory.OutOfStock`.
+- Enum error: its type and variant, such as `notify.MailError.Down`.
+- `events.UndecodablePayload`: the stored JSON no longer matches the event.
+
+## 6. Transaction semantics
+
+- Success commits. Any typed error that leaves the function rolls back and reaches the caller unchanged.
+- A nested transaction is a savepoint. If its error propagates, everything rolls back. If the caller catches it, only the nested work is undone.
+- Nothing is durable until the outermost commit.
+- `tx` offers a generic after-commit signal. It fires once after the outermost commit, never after a rollback, and never before the commit is visible to another connection.
+- Publishing an event inside a read-only transaction is an error.
+- Publishing an event outside a transaction does not compile.
+- A listener's own events join the transaction that called it. If the listener fails, they are forgotten with its other work.
+- An `Independent` listener has no transaction, so one that publishes does not compile.
+- On PostgreSQL a failed statement blocks its whole transaction. To catch a database error and continue, put that work in a nested `in_tx`.
+
+Known limits:
+- **Forked tasks.** A forked task does not join the transaction: its writes commit on their own. A transactional function that needs `std.tasks.Tasks` does not compile.
+- **Layers that fork.** A layer that forks internally, or uses `with_timeout`, is not detected.
+- **Repository below the joining layer.** On PostgreSQL it does not compile, because `tx.pg.Open` never exposes the original `sql.Db`, and `tx.Joining` refuses PostgreSQL at startup. On SQLite a write fails with `sql.Error.Busy` and nothing is written. With `readers` above 0, a read there can miss the open transaction's changes (not tested).
+- **A second database opened on purpose**, with its own pool, is a separate database. Nothing detects it.
+
+## 7. Acceptance criteria
+
+Every criterion that touches the database must pass on SQLite and on PostgreSQL. The verification contract of the registry document also applies.
+
+- [x] With `in_tx`, a synchronous listener failure rolls back the use case's writes, the listener's writes and the publication rows.
+- [ ] With `in_tx`, an `AfterCommit` listener does not run before the commit, and never runs after a rollback.
+- [x] An `Independent` listener runs whether the transaction commits or rolls back.
+- [x] One `in_tx` inside another: a caught inner error keeps the outer work, and an outer error undoes the inner work.
+- [ ] Two modules listen to the same event without knowing each other.
+- [ ] Adding a listener changes only its own module.
+- [ ] A failed listener ends as `FAILED` with its code, and the other rows are still delivered.
+- [x] An `AfterCommit` listener that writes, publishes another event and then fails leaves neither the write nor the new publication.
+- [x] Publishing outside a transaction is rejected.
+- [ ] `COMPLETED` rows are kept, or deleted after the configured age. Rows in other statuses are never deleted.
+- [x] The after-commit signal behaves as section 6 says, for `in_tx` and for the dispatcher's own transaction.
+- [ ] A row with an undecodable payload ends as `FAILED` with the bus code.
+- [ ] A row with an unknown listener is not claimed or changed, and is reported.
+- [ ] With no failures, delivery runs no periodic query for committed events.
+- [ ] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
+- [ ] A `PUBLISHED` row is delivered after closing and reopening the application.
+- [ ] A listener that always traps ends as `ABANDONED` after the maximum.
+- [ ] `tx` can be used without `events`.
+
+## 8. Implemented today
+
+Milestone 1 is done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
+- `in_tx` and the delivery of `AfterCommit` rows both use the joining layer. A listener's writes, its events and the row's status commit together.
+- The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer.
+- After every exit (commit, rollback, typed error, database error, failed commit, cancellation, timeout, lost connection) the task has forgotten its transaction.
+
+Differences from the target:
+
+| Today | Target | Milestone |
+|---|---|---|
+| `tx` lives inside the `events` package, and `tx.pg` in `tx_pg` | separate library and examples | 2 |
+| No read-only transactions | section 6 | 2 |
+| A row with an unknown listener becomes `error` | it is left untouched and reported | 3 |
+| The worker polls for pending rows; the signal is not used yet | the signal wakes the dispatcher | 3 |
+| Three statuses, one attempt, a trapping listener stays `pending` | the lifecycle of section 5 | 3 |
+| One worker | claims, leases and recovery for several instances | 3 |
+
+## 9. How it works, and limits of Blood 0.0.25
+
+- A layer can wrap its own service: `layer X: S needs { S }`. Blood chains these layers inside one `provide`. Each listener is one such layer over `events.Listeners`, generated by `@derive`. The chain is the registry.
+- A layer uses the `sql.Db` of the place where it is provided. So one layer over `sql.Db` keeps the open transaction of each task, by `std.tasks.job_id()`, and sends every call to it.
+- A listener cannot need the publisher that calls it (`provider_cycle`). Its events are kept as notes of the transaction, and that publisher collects them.
+- `sql.pg` has a public pool, so a layer can own it. `sql.sqlite` does not, which is why SQLite needs `tx.Joining`.
+- Generic services, `dyn` traits and stored functions with `needs` are rejected. A classic map from type to handlers cannot be written.
+- A deriver sees its target and what the target reaches, not the whole program.
+- `provide` inside a `quote` is not built yet. `events/tx.blood` builds those nodes by hand.
+- A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
+- The event and listener names are stored. Renaming either breaks its unfinished rows.
+- `sql.sqlite` has a single writer. While a listener's transaction is open, every other write in the application waits.
+
+## 10. Open questions
+
+1. *Resolved in milestone 1:* the joining layer of section 3. The comparison is in [experiments/m1](../experiments/m1/README.md).
+2. How is a forgotten listener detected? `gen_listeners.sh` can write the bundle, but it is optional.
+3. *Resolved in milestone 1:* listeners are provided outside the use case, so it no longer declares their services.
+4. How does a listener read `event_id` for idempotency? See the registry document.
+
+## 11. Milestones
+
+1. **Joining the transaction.** Done.
+2. **Library structure.** Separate the library from the examples and settle the public names. Add read-only transactions.
+3. **Durability.** The registry lifecycle on SQLite on disk and PostgreSQL: the dispatcher queue, claims, leases, retries, abandonment, recovery, retention, and listeners outside a transaction.
+4. **Forgotten listeners.** Resolve open question 2.
+5. **Release.** README, runnable example and CI.

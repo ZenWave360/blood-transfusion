@@ -1,0 +1,2 @@
+namespace events
+pub fn dispatch(_id: i64) needs { Listeners, sql.Db } fails { sql.Error, tx.NoTransaction } { let _ = deliver_pending()? }

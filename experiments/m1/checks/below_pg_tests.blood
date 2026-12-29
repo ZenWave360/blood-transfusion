@@ -1,0 +1,10 @@
+namespace app
+
+test "pg: the joining layer refuses a database provided apart" {
+    provide { std.sys.Host, tx.AfterCommit.None } {
+        let two = sql.pg.Pool.open_url(pg_url("t31"))?
+        defer two.close()
+        let r = try { provide { sql.pg.Pooled(two), Audit.Sql } { provide { tx.Joining } { Audit.record(1)? } }; "ok" } catch { e => "sql $e" }
+        assert r == "sql Error.Usage"
+    }
+}

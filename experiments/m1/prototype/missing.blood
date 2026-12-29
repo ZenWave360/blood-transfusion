@@ -1,0 +1,5 @@
+/// Names the shared tests need and today's library lacks.
+namespace tx
+pub struct Note { pub topic: str, pub id: i64 }
+pub struct NoTransaction {}
+pub service AfterCommit { fn committed(notes: Vec<Note>) }

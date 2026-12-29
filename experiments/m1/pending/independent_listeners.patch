@@ -1,0 +1,263 @@
+diff -ruN -x experiments -x docs lib-before-m2/app/main.blood A/app/main.blood
+--- lib-before-m2/app/main.blood	2026-12-29 11:17:54.847373200 +0100
++++ A/app/main.blood	2026-12-29 11:28:00.783277100 +0100
+@@ -1,7 +1,7 @@
+ namespace app
+ 
+ /// Everything above the database. The listeners are provided once, and join whatever transaction is open.
+-pub bundle Modules = { tx.Joining, tx.AfterCommit.None, events.Listeners.None, inventory.Module, notify.Module, events.EventPublisher.Transactional }
++pub bundle Modules = { tx.Joining, tx.AfterCommit.None, events.Listeners.None, events.Independents.None, inventory.Module, notify.Module, events.EventPublisher.Transactional }
+ 
+ /// One use case, one transaction. It does not know who listens.
+ fn place_order(id: i64, qty: i64) needs { sql.Db, tx.Scope, events.EventPublisher } fails { sql.Error, events.Failed } {
+@@ -16,7 +16,7 @@
+     fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+ }
+ 
+-fn worker(stop: std.tasks.CancelToken) needs { events.Listeners, events.EventPublisher, events.Detached, sql.Db, tx.Scope, std.Log, std.tasks.Tasks } {
++fn worker(stop: std.tasks.CancelToken) needs { events.Listeners, events.Independents, events.EventPublisher, events.Detached, sql.Db, tx.Scope, std.Log, std.tasks.Tasks } {
+     while !stop.is_cancelled() {
+         let _ = events.deliver_detached()
+         let _ = events.deliver_pending() ?? 0
+diff -ruN -x experiments -x docs lib-before-m2/events/bus.blood A/events/bus.blood
+--- lib-before-m2/events/bus.blood	2026-12-29 11:17:54.958568100 +0100
++++ A/events/bus.blood	2026-12-29 11:28:00.791872700 +0100
+@@ -24,19 +24,15 @@
+ /// Events published by a listener, until the publisher that called it takes them.
+ priv const DEFERRED: str = "events.deferred"
+ 
+-/// Listeners that run whatever the transaction does. Provide it outside the transaction.
++/// Every published event, whatever the transaction does, until `deliver_detached` takes it. Provide it outside the transaction.
+ pub shareable service Detached {
+-    fn push(listener: str, e: Envelope)
+-    fn take() -> Vec<(str, Envelope)>
++    fn push(e: Envelope)
++    fn take() -> Vec<Envelope>
+ }
+ pub layer Detached.Memory: Detached {
+-    let queue: std.sync.Shared<std.sync.Mutex<Vec<(str, Envelope)>>> = std.sync.Shared.new_mutex<Vec<(str, Envelope)>>([])
+-    fn push(listener: str, e: Envelope) {
+-        std.sync.Shared.with_mutex(queue, { mut q => q.push((listener.clone(), e.clone())) })
+-    }
+-    fn take() -> Vec<(str, Envelope)> {
+-        std.sync.Shared.with_mutex(queue, { mut q => std.mem.replace<Vec<(str, Envelope)>>(mut q, []) })
+-    }
++    let queue: std.sync.Shared<std.sync.Mutex<Vec<Envelope>>> = std.sync.Shared.new_mutex<Vec<Envelope>>([])
++    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push(e.clone()) }) }
++    fn take() -> Vec<Envelope> { std.sync.Shared.with_mutex(queue, { mut q => std.mem.replace<Vec<Envelope>>(mut q, []) }) }
+ }
+ 
+ /// The publisher a listener sees. The generated listener layer provides it.
+@@ -65,16 +61,16 @@
+         let at: u64 = 0
+         while at < todo.len() {
+             let now = todo[at].clone()
++            Detached.push(now)
+             let subs: Vec<Subscription> = []
+             Listeners.subscriptions(now.kind, mut subs)
+             for s in subs {
+                 match s.phase {
+-                    .InTransaction => ()
++                    .InTransaction | .Independent => ()
+                     .AfterCommit => {
+                         let row = sql"INSERT INTO event_publication(listener, kind, payload, status, error) VALUES(${s.listener}, ${now.kind}, ${now.payload}, 'pending', '') RETURNING id".returning_one<Key>()?
+                         tx.Scope.remember(tx.Note { topic: PUBLISHED, id: row.id, data: "" })?
+                     }
+-                    .Independent => Detached.push(s.listener, now)
+                 }
+             }
+             // Last, so a refusal here cannot stop an independent listener from being queued.
+@@ -105,12 +101,16 @@
+     rows.len()
+ }
+ 
+-/// Runs the detached listeners, logs each failure and returns how many failed.
+-pub fn deliver_detached() -> u64 needs { Listeners, Detached, std.Log } {
++/// Runs the independent listeners of every queued event, logs each failure and returns how many failed.
++pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
+     let bad: u64 = 0
+-    for item in Detached.take() {
+-        try { Listeners.invoke(item.0, item.1)? } catch {
+-            Failed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
++    for e in Detached.take() {
++        let subs: Vec<Subscription> = []
++        Independents.subscriptions(e.kind, mut subs)
++        for s in subs {
++            try { Independents.invoke(s.listener, e)? } catch {
++                Failed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
++            }
+         }
+     }
+     bad
+diff -ruN -x experiments -x docs lib-before-m2/events/listeners.blood A/events/listeners.blood
+--- lib-before-m2/events/listeners.blood	2026-12-29 11:17:54.961580100 +0100
++++ A/events/listeners.blood	2026-12-29 11:28:00.793132500 +0100
+@@ -28,6 +28,18 @@
+     }
+ }
+ 
++/// The same interface for `Independent` listeners. Apart, so they can sit above the publisher and call functions that publish.
++pub service Independents {
++    fn subscriptions(kind: str, mut into: Vec<Subscription>)
++    fn invoke(listener: str, e: Envelope) fails { Failed }
++}
++pub layer Independents.None: Independents {
++    fn subscriptions(_kind: str, mut _into: Vec<Subscription>) {}
++    fn invoke(listener: str, _e: Envelope) fails { Failed } {
++        fail Failed { listener: listener.clone(), error: "unknown listener" }
++    }
++}
++
+ @deriver(derive_event)
+ pub trait Event { fn kind(probe: Option<Self>) -> str }
+ 
+@@ -51,7 +63,7 @@
+ pub trait InTransaction {}
+ @deriver(derive_listener, outputs: ["layer {T}.Listener"], uses: [Listeners, Phase, decode, failed, subscribe, EventPublisher.Deferred, EventPublisher, tx.Current.Open, tx.Current, tx.Scope])
+ pub trait AfterCommit {}
+-@deriver(derive_listener, outputs: ["layer {T}.Listener"], uses: [Listeners, Phase, decode, failed, subscribe, EventPublisher.Deferred, EventPublisher, tx.Current.Open, tx.Current, tx.Scope])
++@deriver(derive_listener, outputs: ["layer {T}.Listener"], uses: [Listeners, Phase, decode, failed, subscribe, EventPublisher.Deferred, EventPublisher, tx.Current.Open, tx.Current, tx.Scope, Independents])
+ pub trait Independent {}
+ 
+ @budget(max_steps: 2000000)
+@@ -72,7 +84,8 @@
+     let kind = std.meta.def_info(s, event_def).path.clone()
+     let id = info.path.clone()
+     let phase = std.meta.def_info(s, s.trait_def).name.clone()
+-    let svc = std.meta.declared_use(s, "events.Listeners")?
++    let independent = phase == "Independent"
++    let svc = std.meta.declared_use(s, if independent { "events.Independents" } else { "events.Listeners" })?
+     let phase_def = std.meta.declared_use(s, "events.Phase")?
+     let decode_fn = std.meta.declared_use(s, "events.decode")?
+     let failed_fn = std.meta.declared_use(s, "events.failed")?
+@@ -94,10 +107,11 @@
+     let publishes = false
+     let extra: Vec<std.meta.Def> = []
+     for d in sig.needs {
+-        if d.id == s.uses[6].id || d.id == s.uses[8].id { publishes = true } else { extra.push(d) }
++        if independent && d.id == s.uses[8].id { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
++        // An independent listener sits above the publisher, so it gets the real one.
++        if !independent && (d.id == s.uses[6].id || d.id == s.uses[8].id) { publishes = true } else { extra.push(d) }
+     }
+     if publishes {
+-        if phase == "Independent" { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
+         let has_scope = false
+         for d in extra { if d.id == s.uses[9].id { has_scope = true } }
+         if !has_scope { extra.push(s.uses[9]) }
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/domain.blood A/library_tests/domain.blood
+--- lib-before-m2/library_tests/domain.blood	2026-12-29 11:17:55.230358800 +0100
++++ A/library_tests/domain.blood	2026-12-29 11:28:00.847644800 +0100
+@@ -18,6 +18,21 @@
+     fn record(id: i64) fails { sql.Error } { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
+ }
+ 
++/// The same repository, but its write runs in another task.
++pub layer Audit.Timed: Audit needs { sql.Db, std.tasks.Tasks } {
++    fn record(id: i64) fails { sql.Error } {
++        try { with_timeout(std.time.millis(8000)) { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? } } catch { std.tasks.Timeout {} => fail sql.Error.Internal, e => fail e }
++    }
++}
++pub layer Audit.Forked: Audit needs { sql.Db, std.tasks.Tasks } {
++    fn record(id: i64) fails { sql.Error } {
++        scope {
++            let t = fork { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
++            std.tasks.Task.join(move t)?
++        }
++    }
++}
++
+ @derive(events.InTransaction)
+ pub fn reserve_stock(e: OrderPlaced) needs { sql.Db } fails { OutOfStock, sql.Error } {
+     let changed = sql"UPDATE stock SET qty = qty - ${e.qty} WHERE qty >= ${e.qty}".exec()?
+@@ -36,6 +51,12 @@
+ pub fn count_shipped(_e: OrderShipped) {}
+ @derive(events.Independent)
+ pub fn always_fails(_e: OrderPlaced) fails { Boom } { fail Boom {} }
++/// No transaction of its own, but the function it calls opens one and publishes in it.
++@derive(events.Independent)
++pub fn follow_up(e: Tagged) needs { sql.Db, tx.Scope, events.EventPublisher } fails { sql.Error, events.Failed, Boom } {
++    if e.tag == "follow" { place.in_tx(50, 1, false)? }
++    if e.tag == "fail" { place.in_tx(60, 1, true)? }
++}
+ 
+ /// A listener that publishes inside a transaction of its own, which then fails.
+ @derive(tx.Transactional)
+@@ -65,10 +86,12 @@
+     if boom { fail Boom {} }
+ }
+ @derive(tx.Transactional)
++pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.EventPublisher } fails { sql.Error, events.Failed } { events.publish(Tagged { tag: tag.clone() })? }
++@derive(tx.Transactional)
+ pub fn shipped() needs { sql.Db, tx.Current, events.EventPublisher } fails { sql.Error, events.Failed } { events.publish(OrderShipped { id: 1 })? }
+ 
+ /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
+-pub bundle Listening = { events.Listeners.None, reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener }
++pub bundle Listening = { events.Listeners.None, events.Independents.None, reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener }
+ pub bundle Wiring = { Audit.Sql, Listening, events.EventPublisher.Transactional, Gate.Sleep }
+ 
+ pub const TABLES: str = "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL); CREATE TABLE stock(qty BIGINT NOT NULL); INSERT INTO stock VALUES(100); CREATE TABLE audit(id BIGINT NOT NULL); CREATE TABLE shipments(id BIGINT NOT NULL); CREATE TABLE child(parent BIGINT NOT NULL REFERENCES orders(id) DEFERRABLE INITIALLY DEFERRED)"
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/pg_tests.blood A/library_tests/pg_tests.blood
+--- lib-before-m2/library_tests/pg_tests.blood	2026-12-29 11:17:55.199737700 +0100
++++ A/library_tests/pg_tests.blood	2026-12-29 11:28:01.652315400 +0100
+@@ -101,3 +101,5 @@
+         assert r == "sql Error.Usage"
+     }
+ }
++@tag("postgres")
++test "pg: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("independent listener that calls in_tx", "transfusion_test_independent_in_tx", "")? == expected("independent listener that calls in_tx") } }
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/scenarios.blood A/library_tests/scenarios.blood
+--- lib-before-m2/library_tests/scenarios.blood	2026-12-29 11:17:55.197737800 +0100
++++ A/library_tests/scenarios.blood	2026-12-29 11:29:58.650687000 +0100
+@@ -1,7 +1,7 @@
+ /// Each scenario returns what it saw. `expected` holds the answer, the same for both databases.
+ namespace library_tests
+ 
+-pub bundle Env = { sql.Db, tx.Scope, events.Listeners, events.EventPublisher, events.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
++pub bundle Env = { sql.Db, tx.Scope, events.Listeners, events.Independents, events.EventPublisher, events.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
+ 
+ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
+     match name {
+@@ -23,6 +23,7 @@
+         "after failed commit" => "${late_order()} ${left()} ${usable()}"
+         "after cancellation" => "${cancelled()} ${left()} ${usable()}"
+         "after timeout" => "${timed_out()} ${left()} ${usable()} ${Notes.all()}"
++        "independent listener that calls in_tx" => following()?
+         _ => "no such scenario"
+     }
+ }
+@@ -47,6 +48,7 @@
+         "after failed commit" => "sql Error.ForeignKeyViolation left=0 $USABLE"
+         "after cancellation" => "stopped same=true left=0 $USABLE"
+         "after timeout" => "timeout left=0 $USABLE [inside: stopped noted=no][events.published=1 orders=1 publications=1]"
++        "independent listener that calls in_tx" => "failed=1 orders=1 stock=99 audit=1 publications=5 shipments=1 processed: processed: processed: pending: pending:"
+         _ => "?"
+     }
+ }
+@@ -161,3 +163,19 @@
+         "ok"
+     } catch { std.tasks.Timeout {} => "timeout" }
+ }
++
++/// The write goes through a repository, and then the use case fails or not.
++@derive(tx.Transactional)
++fn audited(boom: bool) needs { Audit } fails { sql.Error, Boom } {
++    Audit.record(1)?
++    if boom { fail Boom {} }
++}
++fn auditing(boom: bool) -> str needs { sql.Db, tx.Scope, Audit } { try { audited.in_tx(boom)?; "ok" } catch { Boom {} => "boom", e => "sql $e" } }
++
++/// Order 50 is placed by an independent listener, with all its own listeners. Order 60 fails and leaves nothing.
++fn following() -> str needs { Env } fails { sql.Error } {
++    for tag in ["follow", "fail"] { try { tagged.in_tx(tag)? } catch { _ => () } }
++    let bad = events.deliver_detached()
++    let _ = events.deliver_pending()?
++    "failed=$bad ${state()?} shipments=${n("SELECT count(*) FROM shipments")?}${statuses()?}"
++}
+diff -ruN -x experiments -x docs lib-before-m2/library_tests/sqlite_tests.blood A/library_tests/sqlite_tests.blood
+--- lib-before-m2/library_tests/sqlite_tests.blood	2026-12-29 11:17:55.227360500 +0100
++++ A/library_tests/sqlite_tests.blood	2026-12-29 11:28:01.651162900 +0100
+@@ -44,3 +44,4 @@
+         }
+     }
+ }
++test "sqlite: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("independent listener that calls in_tx")? == expected("independent listener that calls in_tx") } }

@@ -1,0 +1,11 @@
+namespace inventory
+
+pub struct OutOfStock { pub id: i64 }
+
+@derive(events.InTransaction)
+pub fn reserve_stock(e: orders.OrderPlaced) needs { sql.Db } fails { OutOfStock, sql.Error } {
+    let changed = sql"UPDATE stock SET qty = qty - ${e.qty} WHERE qty >= ${e.qty}".exec()?
+    if changed == 0 { fail OutOfStock { id: e.id } }
+}
+
+pub bundle Module = { reserve_stock.Listener }

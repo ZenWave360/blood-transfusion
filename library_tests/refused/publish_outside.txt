@@ -1,0 +1,4 @@
+needs `tx.Current`
+namespace library_tests
+/// Publishing with no transaction.
+test "refused" { provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, tx.AfterCommit.None, tx.Joining, events.Detached.Memory, Wiring } { events.publish(OrderPlaced { id: 1, qty: 1 })? } }

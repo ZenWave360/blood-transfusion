@@ -1,0 +1,19 @@
+namespace app
+
+test "pg: parallel transactions stay apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let one = sql.pg.Pool.open_url(pg_url("t9"))?
+        defer one.close()
+        let two = sql.pg.Pool.open_url(pg_url("t9"))?
+        defer two.close()
+        provide { sql.pg.Pooled(one), Log.Memory, Seen } {
+            clean()?
+            tables()?
+            sql.exec_script(PG_LOG)?
+            provide { sql.pg.Pooled(two), Wiring } {
+                let got = parallel()?
+                assert "$got signals=${Log.all()}" == "boom ok orders=1 stock=9 publications=1 signals=[notes=1 orders=1 publications=1]"
+            }
+        }
+    }
+}
