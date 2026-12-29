@@ -38,7 +38,7 @@ test "sqlite: a repository below the joining layer fails and writes nothing" {
         provide { sql.sqlite.Open(path, busy_ms: 300), Audit.Sql, events.internal.Detached.Memory, tx.CommitSignal.None } {
             sql.exec_script(TABLES)?
             sql.exec_script(events.SCHEMA_SQLITE)?
-            provide { tx.sqlite.Join, Notes.Memory, Nap.Sleep, Listening, events.internal.Transactional } {
+            provide { tx.sqlite.Join, Notes.Memory, Nap.Sleep, Listening, events.internal.Transactional, Publishing } {
                 assert "${placing(1, 4, false)} ${state()?}" == "sql.Error.Busy orders=0 stock=100 audit=0 publications=0"
             }
         }
@@ -61,3 +61,5 @@ test "sqlite: a block that fails during a listener" { provide { std.sys.Host, st
 test "sqlite: a block cancelled during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block cancelled during a listener")? == expected("a block cancelled during a listener") } }
 test "sqlite: a block without the table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block without the table")? == expected("a block without the table") } }
 test "sqlite: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("published while stopping")? == expected("published while stopping") } }
+test "sqlite: publishing without delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("publishing without delivery")? == expected("publishing without delivery") } }
+test "sqlite: publishing without delivery or log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("publishing without delivery or log")? == expected("publishing without delivery or log") } }

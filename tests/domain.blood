@@ -121,8 +121,13 @@ pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.Publisher } fails { s
 pub fn shipped() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(OrderShipped { id: 1 })? }
 
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
-pub bundle Listening = { events.internal.Listeners.None, events.internal.Independents.None, reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener }
-pub bundle Wiring = { Audit.Sql, Nap.Sleep, Listening, events.internal.Transactional, Gate.Sleep }
+pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener }
+/// The library's tests run the worker's steps by hand, so they publish without `with_delivery`.
+pub layer Publishing: events.Publisher needs { events.internal.Bus } {
+    fn publish_envelope(e: events.internal.Envelope) fails { events.ListenerFailed, sql.Error } { events.internal.Bus.publish_envelope(e)? }
+}
+pub bundle Listening = { events.internal.Listeners.None, events.internal.Independents.None, Modules }
+pub bundle Wiring = { Audit.Sql, Nap.Sleep, Listening, events.internal.Transactional, Publishing, Gate.Sleep }
 
 pub const TABLES: str = "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL); CREATE TABLE stock(qty BIGINT NOT NULL); INSERT INTO stock VALUES(100); CREATE TABLE audit(id BIGINT NOT NULL); CREATE TABLE shipments(id BIGINT NOT NULL); CREATE TABLE child(parent BIGINT NOT NULL REFERENCES orders(id) DEFERRABLE INITIALLY DEFERRED)"
 

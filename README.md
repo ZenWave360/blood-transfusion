@@ -10,6 +10,51 @@ blood test --skip-tag postgres    # sin servidor
 blood run app.main
 ```
 
+## Uso
+
+```blood
+// SQLite
+provide { std.sys.Host, std.tasks.PoolTasks, MiLog,
+          sql.sqlite.Open("app.db", .{}), tx.sqlite.Join,
+          events.Live, orders.Module, notify.Module } { serve()? }
+
+// PostgreSQL
+provide { std.sys.Host, std.tasks.PoolTasks, MiLog,
+          tx.pg.Open(tx.pg.config(url)?),
+          events.Live, orders.Module, notify.Module } { serve()? }
+
+fn serve() needs { events.Delivery } fails { sql.Error, StartError } {
+    events.with_delivery { worker => provide { events.Publisher.Delivered(worker) } {
+        listen()?
+    } }?
+}
+```
+
+- `MiLog` es cualquier capa de `std.Log`. El esquema está en `events.SCHEMA_SQLITE` y `events.SCHEMA_PG`.
+- `with_delivery` entrega los eventos mientras dura el bloque. Si el bloque falla, el worker termina lo que tiene en curso y el error llega intacto.
+- **Si la aplicación publica y se olvida `with_delivery`, no compila.** Para tests, y para procesos que solo publican, se renuncia de forma explícita con `events.Publisher.WithoutDelivery`: las filas `AfterCommit` quedan guardadas para otro proceso, y cada listener `Independent` que no se ejecuta queda en el log. Si nadie recibe el log, publicar falla.
+- Las capas propias que publican van dentro del bloque, junto a `Publisher.Delivered`.
+
+Desde otro repositorio, los tres paquetes con el mismo `rev`:
+
+```blood
+Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "SHA", path: "lib/tx" }, caps: [.Clock] }
+Dep { name: "events", source: .Git { url: "...", rev: "SHA", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+// solo con PostgreSQL
+Dep { name: "tx.pg", source: .Git { url: "...", rev: "SHA", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+```
+
+Con `tx.pg`, el proyecto debe dar permisos a sus dependencias:
+
+```blood
+grants: [
+    Grant { via: ["tx.pg", "sql.pg"], caps: [.Clock, .Fs, .Net, .Random] }
+    Grant { via: ["tx.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
+    Grant { via: ["tx.pg", "sql.pg", "tls"], caps: [.Fs] }
+    Grant { via: ["tx.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
+]
+```
+
 ## Idea
 
 Una capa que envuelve su propio servicio (`layer X: S needs { S }`) se encadena con las demás dentro de un `provide`. Cada listener es una de esas capas sobre `events.internal.Listeners`. La cadena de capas hace de registro, y el compilador comprueba las dependencias de cada listener.
@@ -71,8 +116,6 @@ El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una
 
 `@derive(tx.Transactional)` sobre una función genera `<nombre>.in_tx`: abre la transacción, ejecuta la función y hace commit o rollback. Todo lo provisto encima de la capa que se une a la transacción (publicador, listeners, repositorios) participa en ella.
 
-- PostgreSQL: `provide { tx.pg.Open(config), events.Live, módulos }`. SQLite: `provide { sql.sqlite.Open(ruta, .{}), tx.sqlite.Join, events.Live, módulos }`.
-- La aplicación se ejecuta dentro de `events.with_delivery() { ... }?`, que entrega los eventos mientras dura el bloque. Si el bloque falla, el worker termina lo que tiene en curso y el error llega intacto.
 - Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
 - Cualquier error tipado hace rollback.
 - Publicar fuera de una transacción no compila.

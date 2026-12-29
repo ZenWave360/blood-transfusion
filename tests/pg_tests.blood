@@ -180,3 +180,7 @@ test "pg: a block cancelled during a listener" { provide { std.sys.Host, std.tas
 test "pg: a block without the table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block without the table", "transfusion_test_a_block_without_the_table", "")? == expected("a block without the table") } }
 @tag("postgres")
 test "pg: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("published while stopping", "transfusion_test_published_while_stopping", "")? == expected("published while stopping") } }
+@tag("postgres")
+test "pg: publishing without delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publishing without delivery", "transfusion_test_publishing_without_delivery", "")? == expected("publishing without delivery") } }
+@tag("postgres")
+test "pg: publishing without delivery or log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publishing without delivery or log", "transfusion_test_publishing_without_delivery_or_log", "")? == expected("publishing without delivery or log") } }

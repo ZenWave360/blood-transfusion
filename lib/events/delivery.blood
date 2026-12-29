@@ -13,11 +13,24 @@ priv const DEFERRED: str = "events.deferred"
 pub shareable service Detached {
     fn push(e: Envelope)
     fn take() -> Vec<Envelope>
+    /// Only what the calling task pushed.
+    fn take_mine() -> Vec<Envelope>
 }
 pub layer Detached.Memory: Detached {
-    let queue: std.sync.Shared<std.sync.Mutex<Vec<Envelope>>> = std.sync.Shared.new_mutex<Vec<Envelope>>([])
-    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push(e.clone()) }) }
-    fn take() -> Vec<Envelope> { std.sync.Shared.with_mutex(queue, { mut q => std.mem.replace<Vec<Envelope>>(mut q, []) }) }
+    let queue: std.sync.Shared<std.sync.Mutex<Vec<(u64, Envelope)>>> = std.sync.Shared.new_mutex<Vec<(u64, Envelope)>>([])
+    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push((std.tasks.job_id(), e.clone())) }) }
+    fn take() -> Vec<Envelope> { std.sync.Shared.with_mutex(queue, { mut q => let all: Vec<Envelope> = []; for item in q { all.push(item.1.clone()) }; q.clear(); all }) }
+    fn take_mine() -> Vec<Envelope> {
+        let me = std.tasks.job_id()
+        std.sync.Shared.with_mutex(queue, { mut q => let mine: Vec<Envelope> = []; for item in q { if item.0 == me { mine.push(item.1.clone()) } }; q.retain({ item => item.0 != me }); mine })
+    }
+}
+
+/// Does the work of publishing. Separate from `events.Publisher`, which only a process that decided about delivery has.
+pub service Bus { fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } }
+/// The publisher of an `Independent` listener: it runs in the worker, so delivery is on.
+pub layer Through(_id: u64): events.Publisher needs { Bus } {
+    fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } { Bus.publish_envelope(e)? }
 }
 
 /// The publisher a listener sees. The generated listener layer provides it.
@@ -40,7 +53,7 @@ priv fn invoke(listener: str, e: Envelope) -> Vec<Envelope> needs { Listeners, t
 }
 
 /// Runs in-transaction listeners now and records after-commit ones. Everything joins the open transaction.
-pub layer Transactional: events.Publisher needs { Listeners, Detached, sql.Db, tx.Manager } {
+pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
     fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } {
         let todo: Vec<Envelope> = [e.clone()]
         let at: u64 = 0
@@ -69,8 +82,8 @@ pub layer Transactional: events.Publisher needs { Listeners, Detached, sql.Db, t
 
 /// One listener, its writes, its events and its status, in one transaction.
 @derive(tx.Transactional)
-fn attempt(p: events.Publication) needs { sql.Db, Listeners, events.Publisher, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
-    for more in invoke(p.listener, Envelope { kind: p.kind.clone(), payload: p.payload.clone() })? { events.Publisher.publish_envelope(more)? }
+fn attempt(p: events.Publication) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
+    for more in invoke(p.listener, Envelope { kind: p.kind.clone(), payload: p.payload.clone() })? { Bus.publish_envelope(more)? }
     let _ = sql"UPDATE event_publication SET status = 'processed', error = '' WHERE id = ${p.id}".exec()?
 }
 
@@ -80,10 +93,10 @@ fn record_error(id: i64, error: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Delivers every pending publication and records how each listener ended.
-pub fn deliver_pending() -> u64 needs { Listeners, events.Publisher, sql.Db, tx.Manager } fails { sql.Error } { deliver_while({ => false }, { => false })? }
+pub fn deliver_pending() -> u64 needs { Listeners, Bus, sql.Db, tx.Manager } fails { sql.Error } { deliver_while({ => false }, { => false })? }
 
 /// The same, until it is told to stop. A listener that was cancelled did not fail: its publication stays pending.
-priv fn deliver_while(stopping: || -> bool, cancelled: || -> bool) -> u64 needs { Listeners, events.Publisher, sql.Db, tx.Manager } fails { sql.Error } {
+priv fn deliver_while(stopping: || -> bool, cancelled: || -> bool) -> u64 needs { Listeners, Bus, sql.Db, tx.Manager } fails { sql.Error } {
     let rows = sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE status = 'pending' ORDER BY id".query_as<events.Publication>()?
     let done: u64 = 0
     for p in rows {
@@ -96,13 +109,17 @@ priv fn deliver_while(stopping: || -> bool, cancelled: || -> bool) -> u64 needs 
     done
 }
 
+pub fn independent(kind: str) -> Vec<Subscription> needs { Independents } {
+    let subs: Vec<Subscription> = []
+    Independents.subscriptions(kind, mut subs)
+    subs
+}
+
 /// Runs the independent listeners of every queued event, logs each failure and returns how many failed.
 pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
     let bad: u64 = 0
     for e in Detached.take() {
-        let subs: Vec<Subscription> = []
-        Independents.subscriptions(e.kind, mut subs)
-        for s in subs {
+        for s in independent(e.kind) {
             try { Independents.invoke(s.listener, e)? } catch {
                 events.ListenerFailed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
             }
@@ -128,8 +145,6 @@ pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs
     // Their queue is in memory: what stays in it is lost, so it must not be silent.
     let _ = deliver_detached()
     for e in Detached.take() {
-        let subs: Vec<Subscription> = []
-        Independents.subscriptions(e.kind, mut subs)
-        for s in subs { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
+        for s in independent(e.kind) { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
     }
 }

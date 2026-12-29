@@ -22,12 +22,12 @@ fn demo(id: i64, qty: i64) needs { sql.Db, tx.Manager, events.Publisher, std.sys
 }
 /// The application itself. While it runs, a worker delivers the events.
 fn serve() needs { events.Delivery, std.sys.Stdio } fails { sql.Error } {
-    events.with_delivery() {
+    events.with_delivery { worker => provide { events.Publisher.Delivered(worker) } {
         demo(1, 4)
         demo(13, 4)
         demo(3, 50)
         std.tasks.sleep(std.time.millis(300)) ?? ()
-    }?
+    } }?
 }
 pub fn main() fails { sql.Error } {
     provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, Log.Stderr, Modules } {

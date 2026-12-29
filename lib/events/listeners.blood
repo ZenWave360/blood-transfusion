@@ -91,22 +91,23 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let extra: Vec<std.meta.Def> = []
     for d in sig.needs {
         if independent && d.id == s.uses[8].id { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
-        // An independent listener sits above the publisher, so it gets the real one.
-        if !independent && (d.id == s.uses[6].id || d.id == s.uses[8].id) { publishes = true } else { extra.push(d) }
+        if d.id == s.uses[6].id || d.id == s.uses[8].id { publishes = true } else { extra.push(d) }
     }
     if publishes {
         let has_scope = false
-        for d in extra { if d.id == s.uses[9].id { has_scope = true } }
-        if !has_scope { extra.push(s.uses[9]) }
+        // An independent listener sits above the bus, so it publishes for real.
+        let from = if independent { s.uses[12] } else { s.uses[9] }
+        for d in extra { if d.id == from.id { has_scope = true } }
+        if !has_scope { extra.push(from) }
     }
     let run = if sig.fails.len() == 0 {
         let args: Vec<std.meta.CallArg> = [std.meta.read_arg(ev)]
         let call = quote { $target(..$args) }
-        if publishes { deferring(s, mut b, call) } else { call }
+        if publishes { publishing(s, mut b, independent, call) } else { call }
     } else {
         let args: Vec<std.meta.CallArg> = [std.meta.read_arg(std.meta.local(mut b, "event"))]
         let plain = quote { $target(..$args)? }
-        let call = if publishes { deferring(s, mut b, plain) } else { plain }
+        let call = if publishes { publishing(s, mut b, independent, plain) } else { plain }
         let arms: Vec<std.meta.MatchArm> = []
         for d in sig.fails { fail_arms(s, mut b, d, id, failed_fn, mut arms) }
         let guarded = std.meta.push_expr(mut b, std.meta.ExprNode.Try { body: call, arms, pass_on: false })
@@ -128,11 +129,12 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     }])
 }
 
-/// Runs `body` with a publisher that only takes notes: the layer cannot need the publisher that calls it.
-priv fn deferring(s: std.meta.Schema, mut b: std.meta.Builder, body: std.meta.Expr) -> std.meta.Expr {
+/// Runs `body` with a publisher. For a listener that the bus calls, one that only takes notes: its layer cannot need the bus.
+priv fn publishing(s: std.meta.Schema, mut b: std.meta.Builder, independent: bool, body: std.meta.Expr) -> std.meta.Expr {
     let zero = std.meta.push_expr(mut b, std.meta.ExprNode.LitU64 { value: 0 })
     let items: Vec<std.meta.ProvideItem> = []
-    for at in [5u64, 7u64] {
+    let layers: Vec<u64> = if independent { [11] } else { [5, 7] }
+    for at in layers {
         let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.uses[at], type_args: [], has_member: false, member: "", args: [std.meta.read_arg(zero)] })
         items.push(.Wiring { item: std.meta.read_arg(layer) })
     }

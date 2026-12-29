@@ -1,8 +1,35 @@
 /// Publishing events and listening to them.
 namespace events
 
-/// What a module sees when it publishes.
+/// What a module sees when it publishes. `Live` does not provide it, so an application that publishes and forgets
+/// `with_delivery` does not compile. One of the two layers below does.
 pub service Publisher { fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } }
+/// For the block of `with_delivery`, which gives the `worker`.
+pub layer Publisher.Delivered(_worker: Worker): Publisher needs { internal.Bus } {
+    fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } { internal.Bus.publish_envelope(e)? }
+}
+/// For tests, and for processes that only publish. Publications for `AfterCommit` listeners are stored, and another
+/// process must deliver them. `Independent` listeners do not run: each one is logged as an error, or, if nothing
+/// receives the log, publishing fails.
+pub layer Publisher.WithoutDelivery: Publisher needs { internal.Bus, internal.Detached, internal.Independents, std.Log } {
+    fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } {
+        try { internal.Bus.publish_envelope(e)? } catch {
+            ListenerFailed { listener, error } => { report_lost()?; fail ListenerFailed { listener, error } }
+            e => { report_lost()?; fail e }
+        }
+        report_lost()?
+    }
+}
+priv fn report_lost() needs { internal.Detached, internal.Independents, std.Log } fails { ListenerFailed } {
+    for lost in internal.Detached.take_mine() {
+        for s in internal.independent(lost.kind) {
+            if !std.Log.enabled(.Error, "events") { fail ListenerFailed { listener: s.listener.clone(), error: "events.WithoutDelivery" } }
+            std.Log.error("independent listener ${s.listener} did not run: ${lost.kind} was published without delivery")
+        }
+    }
+}
+/// The running worker. Only `with_delivery` makes one.
+pub struct Worker { priv id: u64 }
 
 /// Needing `tx.Current`, which only `in_tx` provides, is what rejects publishing outside a transaction.
 pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } {
@@ -27,26 +54,27 @@ pub trait Event { fn kind(probe: Option<Self>) -> str }
 pub trait InTransaction {}
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
 pub trait AfterCommit {}
-@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents])
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents, internal.Through, internal.Bus])
 pub trait Independent {}
 
-/// Everything the library needs between the database and the modules. The modules go after it.
+/// Everything else the library needs between the database and the modules. The modules go after it.
 pub bundle Live = { tx.CommitSignal.None, internal.Detached.Memory, internal.Listeners.None, internal.Independents.None, internal.Transactional }
 /// What a function that calls `with_delivery` needs.
-pub bundle Delivery = { sql.Db, tx.Manager, Publisher, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.tasks.Tasks }
+pub bundle Delivery = { sql.Db, tx.Manager, internal.Bus, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.tasks.Tasks }
 
 /// Runs `body` while a worker delivers events to the `AfterCommit` and `Independent` listeners.
+/// `events.with_delivery { worker => provide { events.Publisher.Delivered(worker) } { ... } }?`
 /// When `body` ends, also with an error, the worker finishes the listener it is running and the queued `Independent` ones.
 /// Publications not started yet stay stored. An error of `body` reaches the caller unchanged.
 /// It fails with `sql.Error` before running `body` if the publications cannot be read, for example without their table.
 @inline
-pub fn with_delivery<T>(body: || -> T from { body } fails E) -> T needs { Delivery } fails { sql.Error, E } {
+pub fn with_delivery<T>(body: |Worker| -> T from { body } fails E) -> T needs { Delivery } fails { sql.Error, E } {
     internal.check_log()?
     let stop = std.sync.Atomic.new<bool>(false)
     scope {
         let cancelled = std.tasks.scope_token()
         let worker = fork { internal.work(stop, cancelled) }
         defer { stop.store(true, .Release); std.tasks.Task.join_ok(move worker) }
-        body()?
+        body(Worker { id: 0 })?
     }
 }

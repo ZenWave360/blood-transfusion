@@ -1,0 +1,4 @@
+needs `events.Publisher`
+namespace library_tests
+/// A complete application that publishes, but forgets `events.with_delivery`.
+test "refused" { provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, tx.sqlite.Join, Notes.Memory, LogToNotes, events.Live, Audit.Sql, Nap.Sleep, Modules } { place.in_tx(1, 1, false)? } }
