@@ -71,7 +71,8 @@ El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una
 
 `@derive(tx.Transactional)` sobre una función genera `<nombre>.in_tx`: abre la transacción, ejecuta la función y hace commit o rollback. Todo lo provisto encima de la capa que se une a la transacción (publicador, listeners, repositorios) participa en ella.
 
-- PostgreSQL: `provide { tx.pg.Open(config), tx.CommitSignal.None, Modules }`. SQLite: `provide { sql.sqlite.Open(ruta, .{}), tx.sqlite.Join, tx.CommitSignal.None, Modules }`.
+- PostgreSQL: `provide { tx.pg.Open(config), events.Live, módulos }`. SQLite: `provide { sql.sqlite.Open(ruta, .{}), tx.sqlite.Join, events.Live, módulos }`.
+- La aplicación se ejecuta dentro de `events.with_delivery() { ... }?`, que entrega los eventos mientras dura el bloque. Si el bloque falla, el worker termina lo que tiene en curso y el error llega intacto.
 - Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
 - Cualquier error tipado hace rollback.
 - Publicar fuera de una transacción no compila.

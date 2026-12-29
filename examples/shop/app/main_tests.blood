@@ -7,7 +7,7 @@ fn setup() needs { sql.Db } fails { sql.Error } {
 fn count(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
 
 test "commit: in-tx listener writes with the order; after-commit ones wait, then get a status" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Stdio.Null, events.internal.Detached.Memory, Modules } {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Stdio.Null, Modules } {
         setup()?
         place_order(13, 4)?
         assert count("SELECT qty FROM stock")? == 6
@@ -20,7 +20,7 @@ test "commit: in-tx listener writes with the order; after-commit ones wait, then
 }
 
 test "in-tx listener failure rolls back the order and its publications" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Stdio.Null, events.internal.Detached.Memory, Modules } {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, std.sys.Stdio.Null, Modules } {
         setup()?
         let r = try { place_order(2, 50)?; "ok" } catch { events.ListenerFailed { error, .. } => error, _ => "sql" }
         assert r == "inventory.OutOfStock"

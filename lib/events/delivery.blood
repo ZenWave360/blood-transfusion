@@ -80,15 +80,20 @@ fn record_error(id: i64, error: str) needs { sql.Db } fails { sql.Error } {
 }
 
 /// Delivers every pending publication and records how each listener ended.
-pub fn deliver_pending() -> u64 needs { Listeners, events.Publisher, sql.Db, tx.Manager } fails { sql.Error } {
+pub fn deliver_pending() -> u64 needs { Listeners, events.Publisher, sql.Db, tx.Manager } fails { sql.Error } { deliver_while({ => false }, { => false })? }
+
+/// The same, until it is told to stop. A listener that was cancelled did not fail: its publication stays pending.
+priv fn deliver_while(stopping: || -> bool, cancelled: || -> bool) -> u64 needs { Listeners, events.Publisher, sql.Db, tx.Manager } fails { sql.Error } {
     let rows = sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE status = 'pending' ORDER BY id".query_as<events.Publication>()?
+    let done: u64 = 0
     for p in rows {
+        if stopping() || cancelled() { break }
         let error = try { attempt.in_tx(p)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
-        if error != "" {
-            record_error.in_tx(p.id, error)?
-        }
+        if error != "" && cancelled() { break }
+        if error != "" { record_error.in_tx(p.id, error)? }
+        done += 1
     }
-    rows.len()
+    done
 }
 
 /// Runs the independent listeners of every queued event, logs each failure and returns how many failed.
@@ -104,4 +109,27 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
         }
     }
     bad
+}
+
+/// Fails if the publications cannot be read.
+pub fn check_log() needs { sql.Db } fails { sql.Error } { let _ = sql.scalar<i64>("SELECT count(*) FROM event_publication WHERE id = 0", [])? }
+
+/// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
+pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.Delivery } {
+    let last = ""
+    while !stop.load(.Acquire) {
+        let _ = deliver_detached()
+        let problem = try { let _ = deliver_while({ => stop.load(.Acquire) }, { => cancelled.is_cancelled() })?; "" } catch { e => "sql.$e" }
+        // Once, not every time round.
+        if problem != "" && problem != last && !cancelled.is_cancelled() { std.Log.error("events are not being delivered: $problem") }
+        last = problem
+        std.tasks.sleep(std.time.millis(20)) ?? break
+    }
+    // Their queue is in memory: what stays in it is lost, so it must not be silent.
+    let _ = deliver_detached()
+    for e in Detached.take() {
+        let subs: Vec<Subscription> = []
+        Independents.subscriptions(e.kind, mut subs)
+        for s in subs { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
+    }
 }

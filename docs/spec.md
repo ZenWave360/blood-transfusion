@@ -66,7 +66,21 @@ Only `in_tx` provides `tx.Current`, and `events.publish` needs it.
 The database is provided with a layer that joins the open transaction. Listeners and repositories go above it, once:
 - PostgreSQL: `tx.pg.Open(config)`, which opens the database itself.
 - SQLite: `sql.sqlite.Open(path, .{}), tx.sqlite.Join`.
-- Both need a `tx.CommitSignal` layer. `tx.CommitSignal.None` ignores the signal.
+- Both need a `tx.CommitSignal` layer. `tx.CommitSignal.None` ignores the signal. `events.Live` includes it.
+
+`events.Live` holds everything else the library needs. The modules go after it. The application runs inside `events.with_delivery`, called from a function that needs `events.Delivery`:
+
+```blood
+fn serve() needs { events.Delivery } fails { sql.Error, StartError } {
+    events.with_delivery() { listen()? }?
+}
+```
+
+- A worker delivers events while the block runs.
+- When the block ends, also with an error, the worker finishes the listener it is running and the queued `Independent` ones. Publications not started yet stay stored. An `Independent` event published during that last pass is not delivered, and is logged.
+- An error of the block reaches the caller unchanged. `sql.Error` is added: if the publications cannot be read, for example without their table, it fails before running the block.
+- If the caller itself is cancelled, the running `AfterCommit` listener is undone and its publication stays pending.
+- A database error during delivery is logged, once until it changes.
 
 ## 4. Listener modes
 
@@ -165,6 +179,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [ ] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
 - [ ] A `PUBLISHED` row is delivered after closing and reopening the application.
 - [ ] A listener that always traps ends as `ABANDONED` after the maximum.
+- [x] An error of the `with_delivery` block stops the worker cleanly and reaches the caller unchanged.
 - [x] `tx` can be used without `events`: the package does not depend on it.
 - [x] A project outside the repository can use the three packages from Git.
 

@@ -29,3 +29,24 @@ pub trait InTransaction {}
 pub trait AfterCommit {}
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents])
 pub trait Independent {}
+
+/// Everything the library needs between the database and the modules. The modules go after it.
+pub bundle Live = { tx.CommitSignal.None, internal.Detached.Memory, internal.Listeners.None, internal.Independents.None, internal.Transactional }
+/// What a function that calls `with_delivery` needs.
+pub bundle Delivery = { sql.Db, tx.Manager, Publisher, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.tasks.Tasks }
+
+/// Runs `body` while a worker delivers events to the `AfterCommit` and `Independent` listeners.
+/// When `body` ends, also with an error, the worker finishes the listener it is running and the queued `Independent` ones.
+/// Publications not started yet stay stored. An error of `body` reaches the caller unchanged.
+/// It fails with `sql.Error` before running `body` if the publications cannot be read, for example without their table.
+@inline
+pub fn with_delivery<T>(body: || -> T from { body } fails E) -> T needs { Delivery } fails { sql.Error, E } {
+    internal.check_log()?
+    let stop = std.sync.Atomic.new<bool>(false)
+    scope {
+        let cancelled = std.tasks.scope_token()
+        let worker = fork { internal.work(stop, cancelled) }
+        defer { stop.store(true, .Release); std.tasks.Task.join_ok(move worker) }
+        body()?
+    }
+}

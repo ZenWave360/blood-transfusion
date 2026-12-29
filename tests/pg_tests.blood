@@ -165,3 +165,18 @@ fn failed_reads() -> str needs { Env } fails { sql.Error } {
     let after = n("SELECT 1::bigint")?
     "failed=$failed connections=${pids.len()} next=$next | killed: ${if killed == "wrote" { "ok" } else { "failed" }} next=$after same=${pids.contains(n("SELECT pg_backend_pid()::bigint")?)}"
 }
+
+// Delivery.
+
+@tag("postgres")
+test "pg: a block with delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block with delivery", "transfusion_test_a_block_with_delivery", "")? == expected("a block with delivery") } }
+@tag("postgres")
+test "pg: a block with delivery that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block with delivery that fails", "transfusion_test_a_block_with_delivery_that_fails", "")? == expected("a block with delivery that fails") } }
+@tag("postgres")
+test "pg: a block that fails during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block that fails during a listener", "transfusion_test_a_block_that_fails_during_a_listener", "")? == expected("a block that fails during a listener") } }
+@tag("postgres")
+test "pg: a block cancelled during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block cancelled during a listener", "transfusion_test_a_block_cancelled_during_a_listener", "")? == expected("a block cancelled during a listener") } }
+@tag("postgres")
+test "pg: a block without the table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block without the table", "transfusion_test_a_block_without_the_table", "")? == expected("a block without the table") } }
+@tag("postgres")
+test "pg: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("published while stopping", "transfusion_test_published_while_stopping", "")? == expected("published while stopping") } }

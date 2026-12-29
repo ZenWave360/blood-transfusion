@@ -33,6 +33,12 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "almost the migrations table" => almost()?
         "schema at startup" => startup()?
         "independent listener that writes alone" => alone()?
+        "a block with delivery" => "${block(false)} ${after_block()?}"
+        "a block with delivery that fails" => "${block(true)} ${after_block()?}"
+        "a block that fails during a listener" => "${sleepy(false)} audit=${n("SELECT count(*) FROM audit")?}${statuses()?}"
+        "a block cancelled during a listener" => "${sleepy(true)} audit=${n("SELECT count(*) FROM audit")?}${statuses()?}"
+        "a block without the table" => { sql.exec_script("DROP TABLE event_publication")?; "${if block(true).starts_with("sql ") { "sql error" } else { "ran" }} orders=${n("SELECT count(*) FROM orders")?}" }
+        "published while stopping" => stopping()?
         _ => "no such scenario"
     }
 }
@@ -66,6 +72,12 @@ pub fn expected(name: str) -> str {
         "almost the migrations table" => "sql Error.Transaction sql Error.Transaction sql Error.Transaction sql Error.Transaction sql Error.Transaction audit=0 left=0"
         "schema at startup" => "script=ok migrate=ok in_tx=ok ok delivered=1 processed: pending: pending:"
         "independent listener that writes alone" => "failed=1 audit=0 [error independent listener library_tests.writes_alone failed: sql.Error.Transaction]"
+        "a block with delivery" => "value 1 shipments=1 processed: processed: processed: failure=logged later=pending"
+        "a block with delivery that fails" => "boom shipments=1 processed: processed: processed: failure=logged later=pending"
+        "a block that fails during a listener" => "boom audit=1 processed:"
+        "a block cancelled during a listener" => "boom audit=0 pending:"
+        "a block without the table" => "sql error orders=0"
+        "published while stopping" => "orders=1 [error independent listener library_tests.always_fails did not run: published while the application stopped]"
         _ => "?"
     }
 }
@@ -274,4 +286,51 @@ fn odd_reads() -> str needs { sql.Db } {
         out.push(if q == "" { "| " } else { try { let _ = sql.Db.run(.Auto, .Query, q, [], 0)?; "ran " } catch { sql.Error.Transaction => "refused ", e => "$e " } })
     }
     out.trim().clone()
+}
+
+/// Waits, two seconds at most, until a query gives what is expected.
+fn until(q: str, want: i64) needs { sql.Db, std.tasks.Tasks } {
+    for _ in 0..200 { if (n(q) ?? -1) == want { break }; std.tasks.sleep(std.time.millis(10)) ?? break }
+}
+/// The error of the block, and its value, must arrive as they are.
+fn block(boom: bool) -> str needs { Env } {
+    try {
+        let v = events.with_delivery() {
+            place.in_tx(1, 1, false)?
+            until("SELECT count(*) FROM event_publication WHERE status = 'processed'", 3)
+            if boom { fail Boom {} }
+            n("SELECT count(*) FROM orders")?
+        }?
+        "value $v"
+    } catch { Boom {} => "boom", events.ListenerFailed { error, .. } => error, e => "sql $e" }
+}
+/// What the worker did, and that it stopped: a later publication waits.
+fn after_block() -> str needs { Env } fails { sql.Error } {
+    let done = "shipments=${n("SELECT count(*) FROM shipments")?}${statuses()?}"
+    let logged = if Notes.all().contains("always_fails failed: library_tests.Boom") { "logged" } else { "silent" }
+    let _ = placing(2, 1, false)
+    std.tasks.sleep(std.time.millis(150)) ?? ()
+    "$done failure=$logged later=${if n("SELECT count(*) FROM event_publication WHERE status = 'pending'")? == 1 { "pending" } else { "delivered" }}"
+}
+/// The listener is half way when the block ends. An error lets it finish; a cancellation from outside undoes it, and it can be tried again.
+fn sleepy(cancel: bool) -> str needs { Env } {
+    scope {
+        let outer = std.tasks.scope_token()
+        try {
+            events.with_delivery() {
+                slow.in_tx()?
+                for _ in 0..200 { if Notes.all().contains("[nap]") { break }; std.tasks.sleep(std.time.millis(5)) ?? break }
+                if cancel { outer.cancel() }
+                fail Boom {}
+            }?
+            "ok"
+        } catch { Boom {} => "boom", events.ListenerFailed { error, .. } => error, e => "sql $e" }
+    }
+}
+/// The last pass runs `follow_up`, whose own event comes too late for `always_fails`.
+fn stopping() -> str needs { Env } fails { sql.Error } {
+    try { tagged.in_tx("follow")? } catch { _ => () }
+    scope { let token = std.tasks.scope_token(); events.internal.work(std.sync.Atomic.new<bool>(true), token) }
+    let log = Notes.all()
+    "orders=${n("SELECT count(*) FROM orders")?} ${log[(log.find("[error") ?? 0)..log.len()]}"
 }

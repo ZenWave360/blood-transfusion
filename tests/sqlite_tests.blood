@@ -38,7 +38,7 @@ test "sqlite: a repository below the joining layer fails and writes nothing" {
         provide { sql.sqlite.Open(path, busy_ms: 300), Audit.Sql, events.internal.Detached.Memory, tx.CommitSignal.None } {
             sql.exec_script(TABLES)?
             sql.exec_script(events.SCHEMA_SQLITE)?
-            provide { tx.sqlite.Join, Listening, events.internal.Transactional } {
+            provide { tx.sqlite.Join, Notes.Memory, Nap.Sleep, Listening, events.internal.Transactional } {
                 assert "${placing(1, 4, false)} ${state()?}" == "sql.Error.Busy orders=0 stock=100 audit=0 publications=0"
             }
         }
@@ -55,3 +55,9 @@ test "sqlite: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks 
 test "sqlite: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("almost the migrations table")? == expected("almost the migrations table") } }
 /// The text check: what it lets through, and the unusual reads it refuses.
 test "sqlite: reads outside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("reads outside a transaction")? == "ran ran ran ran | refused refused refused" } }
+test "sqlite: a block with delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block with delivery")? == expected("a block with delivery") } }
+test "sqlite: a block with delivery that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block with delivery that fails")? == expected("a block with delivery that fails") } }
+test "sqlite: a block that fails during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block that fails during a listener")? == expected("a block that fails during a listener") } }
+test "sqlite: a block cancelled during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block cancelled during a listener")? == expected("a block cancelled during a listener") } }
+test "sqlite: a block without the table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block without the table")? == expected("a block without the table") } }
+test "sqlite: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("published while stopping")? == expected("published while stopping") } }
