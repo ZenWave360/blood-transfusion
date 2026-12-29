@@ -1,4 +1,0 @@
-an independent listener has no transaction to publish in
-namespace library_tests
-@derive(events.Independent)
-pub fn publishes(_e: OrderPlaced) needs { tx.Current, events.EventPublisher } fails { events.Failed, sql.Error } { events.publish(OrderShipped { id: 1 })? }

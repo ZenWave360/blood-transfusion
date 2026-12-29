@@ -1,0 +1,4 @@
+Package {
+    name: "tx"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+}

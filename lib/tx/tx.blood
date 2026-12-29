@@ -1,0 +1,66 @@
+/// Declarative transactions. `@derive(tx.Transactional)` on a function writes `<name>.in_tx`.
+/// One `sql.Db` layer knows the open transaction of the running task, and everything provided above it joins.
+namespace tx
+
+@derive(Eq, Show)
+pub struct Note { pub topic: str, pub id: i64, pub data: str }
+
+/// Receives the notes of a transaction once, after its outermost commit. A transaction with no notes sends nothing.
+pub service CommitSignal { fn committed(notes: Vec<Note>) }
+/// For applications that do not use the signal.
+pub layer CommitSignal.None: CommitSignal { fn committed(_notes: Vec<Note>) {} }
+
+/// The open transaction. Only a transactional function provides it, so needing it outside does not compile.
+pub service Current { fn after_commit(note: Note) fails { sql.Error } }
+/// Keeps track of the open transaction. Whoever calls an `in_tx` function needs it. Provided together with the joining `sql.Db`.
+pub service Manager {
+    /// Keeps a note until the outermost commit. A rollback, also of a savepoint, forgets it.
+    fn remember(note: Note) fails { sql.Error }
+    /// Removes and returns this task's notes of one topic, so the signal does not carry them.
+    fn take(topic: str) -> Vec<Note>
+}
+
+/// On a function, writes `<name>.in_tx`.
+@deriver(derive_tx, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin, commit, abort, Current, Manager, sql.Db])
+pub trait Transactional {}
+
+/// Used by the generated code.
+priv fn begin() -> u64 needs { sql.Db } fails { sql.Error } { sql.Db.begin(.Immediate)? }
+/// Best effort: the function's own error is the one worth reporting.
+priv fn abort(id: u64) needs { sql.Db } { let _ = (try sql.Db.rollback(id)).ok() }
+priv fn commit(id: u64) needs { sql.Db } fails { sql.Error } { sql.Db.commit(id)? }
+
+@budget(max_steps: 1000000)
+priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Fn { sig, .. } = info.shape else {
+        return .Refuse { field: "", reason: "only a function can be transactional" }
+    }
+    // A forked task has its own identity, so its writes would escape the transaction.
+    for d in sig.needs {
+        if std.meta.def_info(s, d).path == "std.tasks.Tasks" { return .Refuse { field: "", reason: "a transactional function cannot start tasks" } }
+    }
+    let b = std.meta.builder(s)
+    let target = s.target
+    let args: Vec<std.meta.CallArg> = []
+    for i in 0..sig.params.len() { args.push(std.meta.read_arg(std.meta.param(mut b, i.to_u32()))) }
+    let call = if sig.fails.len() == 0 { quote { $target(..$args) } } else { quote { $target(..$args)? } }
+    let id = std.meta.local(mut b, "tx_id")
+    let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.uses[0], type_args: [], has_member: false, member: "", args: [std.meta.read_arg(id)] })
+    let work = std.meta.push_expr(mut b, std.meta.ExprNode.ProvideItems { items: [.Wiring { item: std.meta.read_arg(layer) }], body: call })
+    let done = std.meta.local(mut b, "tx_out")
+    let finish = quote { commit($id)?; $done }
+    let run = std.meta.push_expr(mut b, std.meta.ExprNode.Let { name: "tx_out", ty: sig.return_type, value: work, body: finish })
+    let undo = quote { abort($id) }
+    let safe = std.meta.push_expr(mut b, std.meta.ExprNode.Errdefer { action: undo, body: run })
+    let start = quote { begin()? }
+    let id_ty = std.meta.u64_ty(mut b)
+    let body = std.meta.push_expr(mut b, std.meta.ExprNode.Let { name: "tx_id", ty: id_ty, value: start, body: safe })
+    // The caller supplies the joining Db; `tx.Current` comes from here.
+    let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, s.uses[5]), std.meta.named_ty(mut b, s.uses[6])]
+    for d in sig.needs { if d.id != s.uses[4].id && d.id != s.uses[5].id && d.id != s.uses[6].id { needs.push(std.meta.named_ty(mut b, d)) } }
+    std.meta.items(b, [std.meta.Item.Fn {
+        name: "${info.name}.in_tx", params: sig.params.clone(), return_type: sig.return_type,
+        needs, overflow: .Default, body,
+    }])
+}

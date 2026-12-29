@@ -1,7 +1,0 @@
-Package {
-    name: "orders"
-    deps: [
-        Dep { name: "events", caps: [.Clock] }
-        Dep { name: "sql", source: .Blood, caps: [.Clock] }
-    ]
-}

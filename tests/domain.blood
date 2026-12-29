@@ -1,0 +1,141 @@
+/// A small application for the library's tests. Nothing here knows how a listener joins the transaction.
+namespace library_tests
+
+@derive(std.Json, events.Event)
+pub struct OrderPlaced { pub id: i64, pub qty: i64 }
+@derive(std.Json, events.Event)
+pub struct OrderShipped { pub id: i64 }
+@derive(std.Json, events.Event)
+pub struct Tagged { pub tag: str }
+
+pub struct Boom {}
+pub struct OutOfStock {}
+pub struct Stopped {}
+
+/// A repository bound to the `sql.Db` of the place where it is provided.
+pub service Audit { fn record(id: i64) fails { sql.Error } }
+pub layer Audit.Sql: Audit needs { sql.Db } {
+    fn record(id: i64) fails { sql.Error } { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
+}
+
+/// The same repository, but its write runs in another task.
+pub layer Audit.Timed: Audit needs { sql.Db, std.tasks.Tasks } {
+    fn record(id: i64) fails { sql.Error } {
+        try { with_timeout(std.time.millis(8000)) { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? } } catch { std.tasks.Timeout {} => fail sql.Error.Internal, e => fail e }
+    }
+}
+pub layer Audit.Forked: Audit needs { sql.Db, std.tasks.Tasks } {
+    fn record(id: i64) fails { sql.Error } {
+        scope {
+            let t = fork { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
+            std.tasks.Task.join(move t)?
+        }
+    }
+}
+
+/// Runs any query in another task.
+pub service Ask { fn ask(q: str) -> i64 fails { sql.Error } }
+pub layer Ask.Timed: Ask needs { sql.Db, std.tasks.Tasks } {
+    fn ask(q: str) -> i64 fails { sql.Error } {
+        try { with_timeout(std.time.millis(8000)) { n(q)? } } catch { std.tasks.Timeout {} => fail sql.Error.Internal, e => fail e }
+    }
+}
+
+@derive(events.InTransaction)
+pub fn reserve_stock(e: OrderPlaced) needs { sql.Db } fails { OutOfStock, sql.Error } {
+    let changed = sql"UPDATE stock SET qty = qty - ${e.qty} WHERE qty >= ${e.qty}".exec()?
+    if changed == 0 { fail OutOfStock {} }
+}
+/// Reaches the database only through a repository.
+@derive(events.InTransaction)
+pub fn audit_order(e: OrderPlaced) needs { Audit } fails { sql.Error } { Audit.record(e.id)? }
+@derive(events.AfterCommit)
+pub fn ship(e: OrderPlaced) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    let _ = sql"INSERT INTO shipments(id) VALUES(${e.id})".exec()?
+    events.publish(OrderShipped { id: e.id })?
+    if e.id == 13 { fail Boom {} }
+}
+@derive(events.AfterCommit)
+pub fn count_shipped(_e: OrderShipped) {}
+@derive(events.Independent)
+pub fn always_fails(_e: OrderPlaced) fails { Boom } { fail Boom {} }
+/// No transaction of its own, but the function it calls opens one and publishes in it.
+@derive(events.Independent)
+pub fn follow_up(e: Tagged) needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    if e.tag == "follow" { place.in_tx(50, 1, false)? }
+    if e.tag == "fail" { place.in_tx(60, 1, true)? }
+}
+
+/// Writes without `in_tx`, which is refused.
+@derive(events.Independent)
+pub fn writes_alone(e: Tagged) needs { sql.Db } fails { sql.Error } {
+    if e.tag == "alone" { let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()? }
+}
+
+/// A listener that publishes inside a transaction of its own, which then fails.
+@derive(tx.Transactional)
+fn inner(tag: str, boom: bool) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    events.publish(Tagged { tag: tag.clone() })?
+    if boom { fail Boom {} }
+}
+@derive(events.InTransaction)
+pub fn relay(_e: OrderShipped) needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    try { inner.in_tx("undone", true)? } catch { Boom {} => (), _ => ? }
+    inner.in_tx("kept", false)?
+}
+@derive(events.AfterCommit)
+pub fn on_tag(_e: Tagged) {}
+
+@derive(tx.Transactional)
+pub fn place(id: i64, qty: i64, boom: bool) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES($id, $qty)".exec()?
+    events.publish(OrderPlaced { id, qty })?
+    if boom { fail Boom {} }
+}
+/// Order 1 must survive the caught failure of order 2.
+@derive(tx.Transactional)
+pub fn nested(boom: bool) needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    place.in_tx(1, 1, false)?
+    try { place.in_tx(2, 1, true)? } catch { Boom {} => (), _ => ? }
+    if boom { fail Boom {} }
+}
+@derive(tx.Transactional)
+pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Tagged { tag: tag.clone() })? }
+@derive(tx.Transactional)
+pub fn shipped() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(OrderShipped { id: 1 })? }
+
+/// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
+pub bundle Listening = { events.internal.Listeners.None, events.internal.Independents.None, reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener }
+pub bundle Wiring = { Audit.Sql, Listening, events.internal.Transactional, Gate.Sleep }
+
+pub const TABLES: str = "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL); CREATE TABLE stock(qty BIGINT NOT NULL); INSERT INTO stock VALUES(100); CREATE TABLE audit(id BIGINT NOT NULL); CREATE TABLE shipments(id BIGINT NOT NULL); CREATE TABLE child(parent BIGINT NOT NULL REFERENCES orders(id) DEFERRABLE INITIALLY DEFERRED)"
+
+/// Waits until its scope is cancelled. Behind a service, so a transactional function may use it.
+pub service Gate { fn wait() fails { Stopped } }
+pub layer Gate.Sleep: Gate needs { std.tasks.Tasks } {
+    fn wait() fails { Stopped } { try { std.tasks.sleep(std.time.millis(3000))? } catch { _ => fail Stopped {} } }
+}
+/// What the tests write down, and what the library logs.
+pub shareable service Notes { fn add(s: str); fn all() -> str }
+pub layer Notes.Memory: Notes {
+    let text: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn add(s: str) { std.sync.Shared.with_mutex(text, { mut t => t.push("[$s]") }) }
+    fn all() -> str { std.sync.Shared.with_mutex(text, { mut t => t.clone() }) }
+}
+pub layer LogToNotes: std.Log needs { Notes } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { Notes.add("${level.as_str()} $msg") }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+/// Another connection: it only sees committed rows.
+pub service Other { fn count(q: str) -> i64 }
+pub layer Other.Sql: Other needs { sql.Db } { fn count(q: str) -> i64 { n(q) ?? -1 } }
+/// Writes down what another connection sees when the signal fires.
+pub layer Signal: tx.CommitSignal needs { Other, Notes } {
+    fn committed(notes: Vec<tx.Note>) {
+        let topic = if notes.len() > 0 { notes[0].topic.clone() } else { "" }
+        Notes.add("$topic=${notes.len()} orders=${Other.count("SELECT count(*) FROM orders")} publications=${Other.count("SELECT count(*) FROM event_publication")}")
+    }
+}
+pub fn n(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }

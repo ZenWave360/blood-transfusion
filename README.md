@@ -6,13 +6,13 @@ Prototipo comprobado con Blood 0.0.25, SQLite y PostgreSQL 16.3, en Linux x86-64
 blood pkg lock && blood check
 blood test --skip-tag postgres    # sin servidor
 ./test_pg.sh                      # arranca un PostgreSQL temporal en Docker
-./library_tests/refused.sh        # usos incorrectos que no deben compilar
+./tests/refused.sh                # usos incorrectos que no deben compilar
 blood run app.main
 ```
 
 ## Idea
 
-Una capa que envuelve su propio servicio (`layer X: S needs { S }`) se encadena con las demás dentro de un `provide`. Cada listener es una de esas capas sobre `events.Listeners`. La cadena de capas hace de registro, y el compilador comprueba las dependencias de cada listener.
+Una capa que envuelve su propio servicio (`layer X: S needs { S }`) se encadena con las demás dentro de un `provide`. Cada listener es una de esas capas sobre `events.internal.Listeners`. La cadena de capas hace de registro, y el compilador comprueba las dependencias de cada listener.
 
 ## Alternativa A: solo lenguaje, un servicio por evento
 
@@ -61,7 +61,7 @@ Sería el estilo de `@derive(http.Api)`: un `service` con una operación por lis
 | | |
 |---|---|
 | Blood hoy | `needs`/`fails`, capas encadenadas, `bundle`, `@derive` sobre funciones que genera capas, `sql.tx_write`, `sql.InTx`, `std.tasks` |
-| Librería (`events/`, unas 500 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
+| Librería (`lib/`, unas 600 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
 | Herramienta externa | registro automático: `gen_listeners.sh` escribe un bundle por módulo |
 | Cambio en el compilador | que un deriver enumere los listeners de todo el programa: solo ve su propio destino y lo que este alcanza |
 
@@ -71,7 +71,7 @@ El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una
 
 `@derive(tx.Transactional)` sobre una función genera `<nombre>.in_tx`: abre la transacción, ejecuta la función y hace commit o rollback. Todo lo provisto encima de la capa que se une a la transacción (publicador, listeners, repositorios) participa en ella.
 
-- PostgreSQL: `provide { tx.pg.Open(config), tx.AfterCommit.None, Modules }`. SQLite: `provide { sql.sqlite.Open(ruta, .{}), tx.Joining, tx.AfterCommit.None, Modules }`.
+- PostgreSQL: `provide { tx.pg.Open(config), tx.CommitSignal.None, Modules }`. SQLite: `provide { sql.sqlite.Open(ruta, .{}), tx.sqlite.Join, tx.CommitSignal.None, Modules }`.
 - Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
 - Cualquier error tipado hace rollback.
 - Publicar fuera de una transacción no compila.

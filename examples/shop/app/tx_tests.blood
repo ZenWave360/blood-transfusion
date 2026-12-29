@@ -1,0 +1,84 @@
+/// Declarative transactions: as a layer, and as `@derive(tx.Transactional)`.
+namespace tx_demo
+
+pub struct Rejected {}
+pub service Orders { fn place(id: i64, ok: bool) fails { sql.Error, Rejected } }
+
+/// Business code: no transaction in sight.
+pub layer Orders.Live: Orders needs { sql.Db } {
+    fn place(id: i64, ok: bool) fails { sql.Error, Rejected } {
+        let _ = sql"INSERT INTO orders(id) VALUES($id)".exec()?
+        if !ok { fail Rejected {} }
+    }
+}
+/// Works: builds the implementation inside the transaction.
+pub layer Orders.Transactional: Orders needs { sql.Db } {
+    fn place(id: i64, ok: bool) fails { sql.Error, Rejected } {
+        sql.tx_write { mut tx => provide { sql.InTx(tx.id()), Orders.Live } { Orders.place(id, ok)? } }?
+    }
+}
+/// Naive proxy: wraps an implementation already bound to the outer Db.
+pub layer Orders.Naive: Orders needs { Orders, sql.Db } {
+    fn place(id: i64, ok: bool) fails { sql.Error, Rejected } {
+        sql.tx_write { mut _tx => Orders.place(id, ok)? }?
+    }
+}
+/// Outer use case that calls a transactional service: joins as a savepoint.
+fn outer(fail_after: bool) needs { sql.Db } fails { sql.Error, Rejected } {
+    sql.tx_write { mut tx => provide { sql.InTx(tx.id()), Orders.Transactional } {
+        Orders.place(1, true)?
+        rejects(2)
+        if fail_after { fail Rejected {} }
+    } }?
+}
+fn n() -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>("SELECT count(*) FROM orders", [])? }
+fn setup() needs { sql.Db } fails { sql.Error } { sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY)")? }
+
+test "transactional layer commits and rolls back" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Orders.Transactional } {
+        setup()?
+        Orders.place(1, true)?
+        rejects(2)
+        assert n()? == 1
+    }
+}
+test "without it the failed insert stays" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Orders.Live } {
+        setup()?
+        rejects(2)
+        assert n()? == 1
+    }
+}
+test "naive proxy: the implementation does not join the transaction" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Orders.Live, Orders.Naive } {
+        setup()?
+        let r = try { Orders.place(1, true)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }
+        assert r == "sql Error.Busy"
+    }
+}
+test "nested: inner failure keeps outer work" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } { setup()?; outer(false)?; assert n()? == 1 }
+}
+test "nested: outer failure undoes inner commit" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } { setup()?; let r = try { outer(true)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }; assert r == "rejected"; assert n()? == 0 }
+}
+
+fn rejects(id: i64) needs { Orders } {
+    let r = try { Orders.place(id, false)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }
+    assert r == "rejected"
+}
+
+@derive(tx.Transactional)
+fn place_order(id: i64, ok: bool) needs { sql.Db } fails { sql.Error, Rejected } {
+    let _ = sql"INSERT INTO orders(id) VALUES($id)".exec()?
+    if !ok { fail Rejected {} }
+}
+test "derived transactional function" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, tx.CommitSignal.None, tx.sqlite.Join } {
+        setup()?
+        place_order.in_tx(1, true)?
+        let r = try { place_order.in_tx(2, false)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }
+        assert r == "rejected"
+        assert n()? == 1
+    }
+}

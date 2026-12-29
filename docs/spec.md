@@ -18,9 +18,17 @@ In scope: declarative transactions on functions, including read-only ones, typed
 
 Out of scope: external brokers, exactly-once delivery, automatic discovery of listeners by the compiler.
 
-One library, two namespaces:
-- `tx`: transaction demarcation. It does not know `events`.
-- `events`: publishing, listeners, publication log and delivery. It may use `tx`.
+One library, three packages:
+
+| Package | Folder | Content |
+|---|---|---|
+| `tx` | `lib/tx` | transactions, and `tx.sqlite`. It does not know `events` |
+| `tx.pg` | `lib/tx_pg` | PostgreSQL. Apart, so SQLite applications do not download its driver |
+| `events` | `lib/events` | publishing, listeners, publication log and delivery. It uses `tx` |
+
+A project outside this repository takes them from Git, each with its folder as `path` and all with the same `rev`. Checked on both databases.
+
+`tx.internal` and `events.internal` hold what the generated code needs. The compiler does not stop an application from using them, but they can change at any time. The example is in `examples/shop`, the tests in `tests`.
 
 ## 3. Public API
 
@@ -48,7 +56,7 @@ A transactional function gets a generated `in_tx` variant:
 
 ```blood
 @derive(tx.Transactional)
-pub fn place(id: i64) needs { sql.Db, tx.Current, events.EventPublisher } fails { sql.Error, events.Failed } { ... }
+pub fn place(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { ... }
 
 place.in_tx(1)?
 ```
@@ -57,8 +65,8 @@ Only `in_tx` provides `tx.Current`, and `events.publish` needs it.
 
 The database is provided with a layer that joins the open transaction. Listeners and repositories go above it, once:
 - PostgreSQL: `tx.pg.Open(config)`, which opens the database itself.
-- SQLite: `sql.sqlite.Open(path, .{}), tx.Joining`.
-- Both need a `tx.AfterCommit` layer. `tx.AfterCommit.None` ignores the signal.
+- SQLite: `sql.sqlite.Open(path, .{}), tx.sqlite.Join`.
+- Both need a `tx.CommitSignal` layer. `tx.CommitSignal.None` ignores the signal.
 
 ## 4. Listener modes
 
@@ -131,7 +139,7 @@ Known limits:
 - **Forked tasks.** A child task does not join the transaction. It may not see uncommitted changes, and if it opens its own `in_tx`, that commits on its own. A transactional function that needs `std.tasks.Tasks` does not compile, but a layer that forks internally is not detected.
 - **`exec_script`** is not checked outside a transaction. Inside one it fails with `sql.Error.Usage`.
 - **PostgreSQL's own read-only rules apply.** They allow writes to temporary tables and effects outside the database (from its documentation, not tested).
-- **Repository below the joining layer.** On PostgreSQL it does not compile, because `tx.pg.Open` never exposes the original `sql.Db`, and `tx.Joining` refuses PostgreSQL at startup. On SQLite a write fails with `sql.Error.Busy` and nothing is written. With `readers` above 0, a read there can miss the open transaction's changes (not tested).
+- **Repository below the joining layer.** On PostgreSQL it does not compile, because `tx.pg.Open` never exposes the original `sql.Db`, and `tx.sqlite.Join` refuses PostgreSQL at startup. On SQLite a write fails with `sql.Error.Busy` and nothing is written. With `readers` above 0, a read there can miss the open transaction's changes (not tested).
 - **A second database opened on purpose**, with its own pool, is a separate database. Nothing detects it.
 
 ## 7. Acceptance criteria
@@ -157,21 +165,21 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [ ] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
 - [ ] A `PUBLISHED` row is delivered after closing and reopening the application.
 - [ ] A listener that always traps ends as `ABANDONED` after the maximum.
-- [ ] `tx` can be used without `events`.
+- [x] `tx` can be used without `events`: the package does not depend on it.
+- [x] A project outside the repository can use the three packages from Git.
 
 ## 8. Implemented today
 
 Milestone 1 is done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
 - `in_tx` and the delivery of `AfterCommit` rows both use the joining layer. A listener's writes, its events and the row's status commit together.
 - The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer. A `main` that only declares `needs { std.Log }` compiles and loses them.
-- Writes outside a transaction are refused, as section 6 says. `Independent` listeners sit above the publisher, in their own chain. `events.Independents` is a provisional name.
+- Writes outside a transaction are refused, as section 6 says. `Independent` listeners sit above the publisher, in their own chain.
 - After every exit (commit, rollback, typed error, database error, failed commit, cancellation, timeout, lost connection) the task has forgotten its transaction.
 
 Differences from the target:
 
 | Today | Target | Milestone |
 |---|---|---|
-| `tx` lives inside the `events` package, and `tx.pg` in `tx_pg` | separate library and examples | 2 |
 | No read-only transactions | section 6 | 2 |
 | A row with an unknown listener becomes `error` | it is left untouched and reported | 3 |
 | The worker polls for pending rows; the signal is not used yet | the signal wakes the dispatcher | 3 |
@@ -180,16 +188,16 @@ Differences from the target:
 
 ## 9. How it works, and limits of Blood 0.0.25
 
-- A layer can wrap its own service: `layer X: S needs { S }`. Blood chains these layers inside one `provide`. Each listener is one such layer over `events.Listeners`, generated by `@derive`. The chain is the registry.
+- A layer can wrap its own service: `layer X: S needs { S }`. Blood chains these layers inside one `provide`. Each listener is one such layer over `events.internal.Listeners`, generated by `@derive`. The chain is the registry.
 - A layer uses the `sql.Db` of the place where it is provided. So one layer over `sql.Db` keeps the open transaction of each task, by `std.tasks.job_id()`, and sends every call to it.
 - A listener cannot need the publisher that calls it (`provider_cycle`). Its events are kept as notes of the transaction, and that publisher collects them.
-- `sql.pg` has a public pool, so a layer can own it. `sql.sqlite` does not, which is why SQLite needs `tx.Joining`.
+- `sql.pg` has a public pool, so a layer can own it. `sql.sqlite` does not, which is why SQLite needs `tx.sqlite.Join`.
 - `sql` marks each call as a query or a write by the function used, not by the SQL, so `query_as` can send an `INSERT ... RETURNING`. That is why the database, or the text, must decide.
 - On PostgreSQL a batch is one transaction that ends by itself, also after an error. `tx.pg.Open` marks it read-only from inside, so the pool gets a clean connection back. With `BEGIN`, a failed query left the transaction open and the pool discarded the connection.
 - A task cannot be recognised as the child of another: `fork` cannot be intercepted, and a scope's token cannot be stored in a layer.
 - Generic services, `dyn` traits and stored functions with `needs` are rejected. A classic map from type to handlers cannot be written.
 - A deriver sees its target and what the target reaches, not the whole program.
-- `provide` inside a `quote` is not built yet. `events/tx.blood` builds those nodes by hand.
+- `provide` inside a `quote` is not built yet. `lib/tx/tx.blood` builds those nodes by hand.
 - A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
 - The event and listener names are stored. Renaming either breaks its unfinished rows.
 - `sql.sqlite` has a single writer. While a listener's transaction is open, every other write in the application waits.

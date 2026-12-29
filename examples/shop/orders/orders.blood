@@ -1,0 +1,10 @@
+namespace orders
+
+@derive(std.Json, events.Event)
+pub struct OrderPlaced { pub id: i64, pub qty: i64 }
+
+@derive(tx.Transactional)
+pub fn place(id: i64, qty: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES($id, $qty)".exec()?
+    events.publish(OrderPlaced { id, qty })?
+}

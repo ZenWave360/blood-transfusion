@@ -1,7 +1,0 @@
-Package {
-    name: "notify"
-    deps: [
-        Dep { name: "events", caps: [.Clock] }
-        Dep { name: "orders", caps: [.Clock] }
-    ]
-}

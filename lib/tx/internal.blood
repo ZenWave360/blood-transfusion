@@ -1,0 +1,178 @@
+/// How `tx` works inside. Applications do not use these names: only this library and the code it generates do.
+namespace tx.internal
+
+/// Marks a transaction as open. The generated `in_tx` provides it.
+pub layer Open(_id: u64): tx.Current needs { tx.Manager } {
+    fn after_commit(note: tx.Note) fails { sql.Error } { tx.Manager.remember(note)? }
+}
+/// The open transaction of one task. Only this library reads it.
+pub struct Frame { priv job: u64, priv root: u64, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
+priv struct Save { handle: u64, seq: u64, notes: u64 }
+pub fn no_frames() -> std.sync.Mutex<Vec<Frame>> { std.sync.Mutex.new<Vec<Frame>>([]) }
+
+priv fn mine(frames: Vec<Frame>) -> Option<u64> {
+    let me = std.tasks.job_id()
+    for i in 0..frames.len() { if frames[i].job == me { return .Some(i) } }
+    .None
+}
+/// True when a call has no open transaction in its task: then it may only read.
+/// That also covers a task forked inside a transaction.
+pub fn outside(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> bool { scope is .Auto && !in_transaction(frames) }
+/// `sql.migrate` creates its own table outside a transaction. Only that exact text, from Blood 0.0.25, may pass.
+pub fn creates_migrations_table(kind: sql.BatchKind, s: str, dialect: sql.Dialect) -> bool {
+    kind is .Exec && s == if dialect is .Sqlite {
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"
+    } else {
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"
+    }
+}
+/// SQLite cannot be asked to refuse writes here, so the text decides. The kind only says which function was called.
+pub fn only_reads(kind: sql.BatchKind, s: str) fails { sql.Error } {
+    if !(kind is .Query) || !reads_only(s, .Sqlite) { fail sql.Error.Transaction }
+}
+/// Only SELECT, VALUES, or a WITH that holds no writing keyword. Anything unknown counts as a write.
+priv fn reads_only(s: str, dialect: sql.Dialect) -> bool {
+    let bs: [u8] = s
+    let n = bs.len()
+    let i: u64 = 0
+    let first = true
+    let with = false
+    let lock = false
+    while i < n {
+        let end = (try sql.internal.skip_sql_span(s, i, dialect)).ok() ?? n + 1
+        if end > n { return false }
+        if end > i { i = end; continue }
+        if !word_byte(bs[i]) { i += 1; continue }
+        let a = i
+        while i < n && word_byte(bs[i]) { i += 1 }
+        if first {
+            first = false
+            with = same(bs, a, i, "WITH")
+            if !with && !same(bs, a, i, "SELECT") && !same(bs, a, i, "VALUES") { return false }
+        } else {
+            if same(bs, a, i, "INTO") { return false }
+            if with && (same(bs, a, i, "INSERT") || same(bs, a, i, "DELETE") || same(bs, a, i, "MERGE") || (same(bs, a, i, "UPDATE") && !lock)) { return false }
+        }
+        // FOR UPDATE and FOR NO KEY UPDATE lock rows, they do not write.
+        lock = same(bs, a, i, "FOR") || same(bs, a, i, "KEY")
+    }
+    !first
+}
+priv fn word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$' || b >= 128u8 }
+priv fn same(bs: [u8], a: u64, b: u64, upper: str) -> bool {
+    let w: [u8] = upper
+    if b - a != w.len() { return false }
+    for i in 0..w.len() { if (bs[a + i] & 0xDFu8) != w[i] { return false } }
+    true
+}
+/// Where a call must run: `Auto` means the open transaction of this task, if any.
+pub fn joined(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> sql.TxScope {
+    frames.with(|mut all: Vec<Frame>| -> sql.TxScope {
+        match scope {
+            .Auto => match mine(all) { .Some(i) => .In(all[i].root), .None => .Auto }
+            .In(h) => {
+                for f in all { for s in f.saves { if s.handle == h { return .In(f.root) } } }
+                .In(h)
+            }
+        }
+    })
+}
+pub fn joined_id(frames: std.sync.Mutex<Vec<Frame>>, id: u64) -> u64 { if joined(frames, .In(id)) is .In(root) { root } else { id } }
+pub fn in_transaction(frames: std.sync.Mutex<Vec<Frame>>) -> bool { frames.with(|mut all: Vec<Frame>| -> bool { mine(all) is .Some(_) }) }
+
+/// Opens a transaction, or a savepoint when this task already has one.
+pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 needs { sql.Db } fails { sql.Error } {
+    // (root, seq) of the open transaction, or (0, 0).
+    let open = frames.with(|mut all: Vec<Frame>| -> (u64, u64) {
+        match mine(all) {
+            .Some(i) => { all[i].next += 1; (all[i].root, all[i].next) }
+            .None => (0, 0)
+        }
+    })
+    if open.0 == 0 {
+        let root = sql.Db.begin(mode)?
+        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, next: 1000000, saves: [], notes: [] }) })
+        root
+    } else {
+        sql.Db.run_savepoint(open.0, .Save, open.1)?
+        // The high bit keeps it apart from the database's own ids, which SQLite counts from 1.
+        let handle = std.sync.next_unique_id() | 0x8000_0000_0000_0000u64
+        frames.with(|mut all: Vec<Frame>| -> () {
+            if mine(all) is .Some(i) { let at = all[i].notes.len(); all[i].saves.push(Save { handle, seq: open.1, notes: at }) }
+        })
+        handle
+    }
+}
+pub fn join_commit(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db, tx.CommitSignal } fails { sql.Error } {
+    match frames.with(|mut all: Vec<Frame>| -> Option<(u64, u64)> { top_save(all, id) }) {
+        .Some(s) => {
+            sql.Db.run_savepoint(s.0, .Release, s.1)?
+            frames.with(|mut all: Vec<Frame>| -> () { let _ = pop_save(mut all, id, false) })
+        }
+        .None => {
+            // If this fails the frame stays, and the caller must roll back.
+            sql.Db.commit(id)?
+            let notes: Vec<tx.Note> = []
+            for note in frames.with(|mut all: Vec<Frame>| -> Vec<tx.Note> { close(mut all, id) }) { if note.topic != "" { notes.push(note.clone()) } }
+            if notes.len() > 0 { tx.CommitSignal.committed(notes) }
+        }
+    }
+}
+/// The frame goes first: a rollback that fails must not leave it behind.
+pub fn join_rollback(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db } fails { sql.Error } {
+    match frames.with(|mut all: Vec<Frame>| -> Option<(u64, u64)> { top_save(all, id) }) {
+        .Some(s) => {
+            frames.with(|mut all: Vec<Frame>| -> () { let _ = pop_save(mut all, id, true) })
+            sql.Db.run_savepoint(s.0, .Rollback, s.1)?
+            sql.Db.run_savepoint(s.0, .Release, s.1)?
+        }
+        .None => {
+            let _ = frames.with(|mut all: Vec<Frame>| -> Vec<tx.Note> { close(mut all, id) })
+            sql.Db.rollback(id)?
+        }
+    }
+}
+pub fn join_remember(frames: std.sync.Mutex<Vec<Frame>>, note: tx.Note) fails { sql.Error } {
+    let ok = frames.with(|mut all: Vec<Frame>| -> bool {
+        match mine(all) { .Some(i) => { all[i].notes.push(note.clone()); true }, .None => false }
+    })
+    if !ok { fail sql.Error.Transaction }
+}
+/// Taken notes stay as blanks, because open savepoints remember positions.
+pub fn join_take(frames: std.sync.Mutex<Vec<Frame>>, topic: str) -> Vec<tx.Note> {
+    frames.with(|mut all: Vec<Frame>| -> Vec<tx.Note> {
+        let out: Vec<tx.Note> = []
+        if mine(all) is .Some(i) {
+            for j in 0..all[i].notes.len() {
+                if all[i].notes[j].topic == topic {
+                    out.push(all[i].notes[j].clone())
+                    all[i].notes[j] = tx.Note { topic: "", id: 0, data: "" }
+                }
+            }
+        }
+        out
+    })
+}
+
+priv fn top_save(frames: Vec<Frame>, id: u64) -> Option<(u64, u64)> {
+    for f in frames { for s in f.saves { if s.handle == id { return .Some((f.root, s.seq)) } } }
+    .None
+}
+priv fn pop_save(mut frames: Vec<Frame>, id: u64, forget: bool) -> bool {
+    for i in 0..frames.len() {
+        for j in 0..frames[i].saves.len() {
+            if frames[i].saves[j].handle == id {
+                if forget { let keep = frames[i].saves[j].notes; frames[i].notes.truncate(keep) }
+                frames[i].saves.truncate(j)
+                return true
+            }
+        }
+    }
+    false
+}
+priv fn close(mut frames: Vec<Frame>, id: u64) -> Vec<tx.Note> {
+    for i in 0..frames.len() {
+        if frames[i].root == id { let notes = frames[i].notes.clone(); let _ = (try frames.remove(i)).ok(); return notes }
+    }
+    []
+}

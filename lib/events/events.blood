@@ -1,0 +1,31 @@
+/// Publishing events and listening to them.
+namespace events
+
+/// What a module sees when it publishes.
+pub service Publisher { fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } }
+
+/// Needing `tx.Current`, which only `in_tx` provides, is what rejects publishing outside a transaction.
+pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } {
+    let probe: Option<E> = .None
+    Publisher.publish_envelope(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?
+}
+
+/// A listener that did not finish. `error` names the listener's own error.
+@derive(Eq, Show)
+pub struct ListenerFailed { pub listener: str, pub error: str }
+
+/// One row per (event, listener).
+@derive(sql.Row, Show)
+pub struct Publication { pub id: i64, pub listener: str, pub kind: str, pub payload: str, pub status: str, pub error: str }
+pub const SCHEMA_SQLITE: str = "CREATE TABLE event_publication(id INTEGER PRIMARY KEY, listener TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL)"
+pub const SCHEMA_PG: str = "CREATE TABLE event_publication(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, listener TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL)"
+
+@deriver(internal.derive_event)
+pub trait Event { fn kind(probe: Option<Self>) -> str }
+
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
+pub trait InTransaction {}
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
+pub trait AfterCommit {}
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents])
+pub trait Independent {}

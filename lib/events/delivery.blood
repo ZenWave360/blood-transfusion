@@ -1,0 +1,107 @@
+/// Publishing, the publication log and delivery.
+namespace events.internal
+
+@derive(sql.Row)
+priv struct Key { id: i64 }
+
+/// Topic of the after-commit notes that name a new publication row.
+pub const PUBLISHED: str = "events.published"
+/// Events published by a listener, until the publisher that called it takes them.
+priv const DEFERRED: str = "events.deferred"
+
+/// Every published event, whatever the transaction does, until `deliver_detached` takes it. Provide it outside the transaction.
+pub shareable service Detached {
+    fn push(e: Envelope)
+    fn take() -> Vec<Envelope>
+}
+pub layer Detached.Memory: Detached {
+    let queue: std.sync.Shared<std.sync.Mutex<Vec<Envelope>>> = std.sync.Shared.new_mutex<Vec<Envelope>>([])
+    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push(e.clone()) }) }
+    fn take() -> Vec<Envelope> { std.sync.Shared.with_mutex(queue, { mut q => std.mem.replace<Vec<Envelope>>(mut q, []) }) }
+}
+
+/// The publisher a listener sees. The generated listener layer provides it.
+pub layer Deferred(_id: u64): events.Publisher needs { tx.Manager } {
+    fn publish_envelope(e: Envelope) fails { sql.Error } {
+        tx.Manager.remember(tx.Note { topic: DEFERRED, id: 0, data: std.json.encode(e) })?
+    }
+}
+
+/// Runs one listener and returns the events it published. If it fails, they are forgotten.
+priv fn invoke(listener: str, e: Envelope) -> Vec<Envelope> needs { Listeners, tx.Manager } fails { events.ListenerFailed, sql.Error } {
+    // Left by a listener whose failure the use case caught.
+    let _ = tx.Manager.take(DEFERRED)
+    Listeners.invoke(listener, e)?
+    let out: Vec<Envelope> = []
+    for note in tx.Manager.take(DEFERRED) {
+        out.push(try { std.json.decode<Envelope>(note.data)? } catch { _ => fail sql.Error.Internal })
+    }
+    out
+}
+
+/// Runs in-transaction listeners now and records after-commit ones. Everything joins the open transaction.
+pub layer Transactional: events.Publisher needs { Listeners, Detached, sql.Db, tx.Manager } {
+    fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } {
+        let todo: Vec<Envelope> = [e.clone()]
+        let at: u64 = 0
+        while at < todo.len() {
+            let now = todo[at].clone()
+            Detached.push(now)
+            let subs: Vec<Subscription> = []
+            Listeners.subscriptions(now.kind, mut subs)
+            for s in subs {
+                match s.phase {
+                    .InTransaction | .Independent => ()
+                    .AfterCommit => {
+                        let row = sql"INSERT INTO event_publication(listener, kind, payload, status, error) VALUES(${s.listener}, ${now.kind}, ${now.payload}, 'pending', '') RETURNING id".returning_one<Key>()?
+                        tx.Manager.remember(tx.Note { topic: PUBLISHED, id: row.id, data: "" })?
+                    }
+                }
+            }
+            // Last, so a refusal here cannot stop an independent listener from being queued.
+            for s in subs {
+                if s.phase is .InTransaction { for more in invoke(s.listener, now)? { todo.push(more.clone()) } }
+            }
+            at += 1
+        }
+    }
+}
+
+/// One listener, its writes, its events and its status, in one transaction.
+@derive(tx.Transactional)
+fn attempt(p: events.Publication) needs { sql.Db, Listeners, events.Publisher, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
+    for more in invoke(p.listener, Envelope { kind: p.kind.clone(), payload: p.payload.clone() })? { events.Publisher.publish_envelope(more)? }
+    let _ = sql"UPDATE event_publication SET status = 'processed', error = '' WHERE id = ${p.id}".exec()?
+}
+
+@derive(tx.Transactional)
+fn record_error(id: i64, error: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE event_publication SET status = 'error', error = $error WHERE id = $id".exec()?
+}
+
+/// Delivers every pending publication and records how each listener ended.
+pub fn deliver_pending() -> u64 needs { Listeners, events.Publisher, sql.Db, tx.Manager } fails { sql.Error } {
+    let rows = sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE status = 'pending' ORDER BY id".query_as<events.Publication>()?
+    for p in rows {
+        let error = try { attempt.in_tx(p)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
+        if error != "" {
+            record_error.in_tx(p.id, error)?
+        }
+    }
+    rows.len()
+}
+
+/// Runs the independent listeners of every queued event, logs each failure and returns how many failed.
+pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
+    let bad: u64 = 0
+    for e in Detached.take() {
+        let subs: Vec<Subscription> = []
+        Independents.subscriptions(e.kind, mut subs)
+        for s in subs {
+            try { Independents.invoke(s.listener, e)? } catch {
+                events.ListenerFailed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
+            }
+        }
+    }
+    bad
+}

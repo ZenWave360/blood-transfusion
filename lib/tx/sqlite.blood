@@ -1,0 +1,22 @@
+/// Transactions on SQLite.
+namespace tx.sqlite
+
+/// Joins a `sql.Db` that was provided apart. The original stays visible to whatever sits between them,
+/// so it is refused where such a write would escape silently: use a layer that opens the database, like `tx.pg.Open`.
+/// On SQLite that write fails with `Busy`, because there is one writer.
+pub layer Join: sql.Db, tx.Manager needs { sql.Db, tx.CommitSignal } fails { sql.Error } {
+    let _safe: () = only_sqlite()?
+    let frames: std.sync.Mutex<Vec<tx.internal.Frame>> = tx.internal.no_frames()
+
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { if tx.internal.outside(frames, scope) && !tx.internal.creates_migrations_table(kind, s, .Sqlite) { tx.internal.only_reads(kind, s)? }; sql.Db.run(tx.internal.joined(frames, scope), kind, s, params, stmt_id)? }
+    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { if tx.internal.outside(frames, scope) { for op in ops { tx.internal.only_reads(op.kind, op.sql)? } }; sql.Db.run_batch(tx.internal.joined(frames, scope), ops)? }
+    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(tx.internal.joined_id(frames, id), op, seq)? }
+    fn exec_script(s: str) fails { sql.Error } { if tx.internal.in_transaction(frames) { fail sql.Error.Usage }; sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { tx.internal.join_begin(frames, mode)? }
+    fn commit(id: u64) fails { sql.Error } { tx.internal.join_commit(frames, id)? }
+    fn rollback(id: u64) fails { sql.Error } { tx.internal.join_rollback(frames, id)? }
+    fn remember(note: tx.Note) fails { sql.Error } { tx.internal.join_remember(frames, note)? }
+    fn take(topic: str) -> Vec<tx.Note> { tx.internal.join_take(frames, topic) }
+}
+priv fn only_sqlite() needs { sql.Db } fails { sql.Error } { if !(sql.Db.dialect() is .Sqlite) { fail sql.Error.Usage } }

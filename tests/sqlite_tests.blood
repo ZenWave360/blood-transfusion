@@ -1,0 +1,57 @@
+namespace library_tests
+
+/// Two connections to a new file: one for the application, one that only sees committed rows.
+fn on_sqlite(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("test.db")?
+    provide { sql.sqlite.Open(path, .{}), Notes.Memory, LogToNotes, Other.Sql, Signal, events.internal.Detached.Memory } {
+        sql.exec_script(TABLES)?
+        sql.exec_script(events.SCHEMA_SQLITE)?
+        provide { sql.sqlite.Open(path, .{}), tx.sqlite.Join, Wiring } { run(name)? }
+    }
+}
+test "sqlite: rollback" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("rollback")? == expected("rollback") } }
+test "sqlite: synchronous failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("synchronous failure")? == expected("synchronous failure") } }
+test "sqlite: commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("commit")? == expected("commit") } }
+test "sqlite: nested, inner failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("nested, inner failure")? == expected("nested, inner failure") } }
+test "sqlite: nested, outer failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("nested, outer failure")? == expected("nested, outer failure") } }
+test "sqlite: delivery fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("delivery fails")? == expected("delivery fails") } }
+test "sqlite: delivery succeeds" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("delivery succeeds")? == expected("delivery succeeds") } }
+test "sqlite: bad rows" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("bad rows")? == expected("bad rows") } }
+test "sqlite: independent" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("independent")? == expected("independent") } }
+test "sqlite: listener with a nested transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("listener with a nested transaction")? == expected("listener with a nested transaction") } }
+test "sqlite: parallel" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("parallel")? == expected("parallel") } }
+test "sqlite: after commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after commit")? == expected("after commit") } }
+test "sqlite: after rollback" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after rollback")? == expected("after rollback") } }
+test "sqlite: after typed error" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after typed error")? == expected("after typed error") } }
+test "sqlite: after database error" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after database error")? == expected("after database error") } }
+test "sqlite: after failed commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after failed commit")? == expected("after failed commit") } }
+test "sqlite: after cancellation" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after cancellation")? == expected("after cancellation") } }
+test "sqlite: after timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("after timeout")? == expected("after timeout") } }
+
+test "sqlite: a repository below the joining layer fails and writes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("test.db")?
+        provide { sql.sqlite.Open(path, busy_ms: 300), Audit.Sql, events.internal.Detached.Memory, tx.CommitSignal.None } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(events.SCHEMA_SQLITE)?
+            provide { tx.sqlite.Join, Listening, events.internal.Transactional } {
+                assert "${placing(1, 4, false)} ${state()?}" == "sql.Error.Busy orders=0 stock=100 audit=0 publications=0"
+            }
+        }
+    }
+}
+test "sqlite: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("independent listener that calls in_tx")? == expected("independent listener that calls in_tx") } }
+test "sqlite: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("repository with a timeout")? == expected("repository with a timeout") } }
+test "sqlite: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("repository that forks")? == expected("repository that forks") } }
+test "sqlite: query functions that write, outside" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("query functions that write, outside")? == expected("query functions that write, outside") } }
+test "sqlite: query functions that write, with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("query functions that write, with a timeout")? == expected("query functions that write, with a timeout") } }
+test "sqlite: schema at startup" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("schema at startup")? == expected("schema at startup") } }
+test "sqlite: independent listener that writes alone" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("independent listener that writes alone")? == expected("independent listener that writes alone") } }
+test "sqlite: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("batches that write")? == expected("batches that write") } }
+test "sqlite: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("almost the migrations table")? == expected("almost the migrations table") } }
+/// The text check: what it lets through, and the unusual reads it refuses.
+test "sqlite: reads outside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("reads outside a transaction")? == "ran ran ran ran | refused refused refused" } }

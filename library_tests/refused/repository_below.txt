@@ -1,4 +1,0 @@
-layer `library_tests.Audit.Sql` needs `sql.Db`
-namespace library_tests
-/// Below the layer that opens PostgreSQL there is no `sql.Db`.
-test "refused" { provide { std.sys.Host, tx.AfterCommit.None, Audit.Sql } { provide { tx.pg.Open(tx.pg.config("postgres://x@127.0.0.1/x")?) } { Audit.record(1)? } } }

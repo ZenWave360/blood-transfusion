@@ -1,5 +1,7 @@
 # Milestone 1: how listeners join the transaction
 
+> Kept as it was in milestone 1, with the names of that time. `run_in.sh` needs the `events` folder of commit `6a0c958`.
+
 Experiments for open question 1 of the [spec](../../docs/spec.md). Blood 0.0.25, SQLite on disk and PostgreSQL 16.3. This is not library code.
 
 | Design | Idea |
