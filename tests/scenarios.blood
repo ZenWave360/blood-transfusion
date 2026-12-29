@@ -41,6 +41,10 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "published while stopping" => stopping()?
         "publishing without delivery" => undelivered()?
         "publishing without delivery or log" => provide { std.Log.Null, events.Publisher.WithoutDelivery } { "${placing(1, 1, false)} ${placing(2, 500, false)} ${state()?} | ${try { slow.in_tx()?; "ok" } catch { _ => "error" }} ${n("SELECT count(*) FROM event_publication")?}" }
+        "read-only snapshot" => "in_tx=${snapshot.in_tx()?} | apart=${no_snapshot()?}"
+        "read-only refuses writes" => provide { Shop.Live } { "${trying(false)} ${state()?} ${usable()}" }
+        "read-only inside a transaction" => provide { Shop.Live } { "${trying(true)} ${state()?}" }
+        "a write during a read-only transaction" => provide { Nap.Sleep } { during()? }
         _ => "no such scenario"
     }
 }
@@ -82,6 +86,9 @@ pub fn expected(name: str) -> str {
         "published while stopping" => "orders=1 [error independent listener library_tests.always_fails did not run: published while the application stopped]"
         "publishing without delivery" => "ok library_tests.OutOfStock orders=1 stock=99 audit=1 publications=1 logged=2 queued=1 | shipments=1"
         "publishing without delivery or log" => "events.WithoutDelivery events.WithoutDelivery orders=0 stock=100 audit=0 publications=0 | ok 1"
+        "read-only snapshot" => "in_tx=0 0 | apart=1 2"
+        "read-only refuses writes" => "nothing=saw 0 repository=refused returning=refused batch=refused service=refused sql.tx=refused orders=0 stock=100 audit=0 publications=0 $USABLE"
+        "read-only inside a transaction" => "nothing=saw 1 repository=refused returning=refused batch=refused service=refused sql.tx=refused orders=0 stock=100 audit=6 publications=0"
         _ => "?"
     }
 }
@@ -348,4 +355,33 @@ fn undelivered() -> str needs { Env } fails { sql.Error } {
     let seen = "$out ${state()?} logged=$logged queued=${events.internal.Detached.take().len()}"
     events.with_delivery { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'processed'", 3) }?
     "$seen | shipments=${n("SELECT count(*) FROM shipments")?}"
+}
+
+/// Each way to write, alone or inside a writing transaction. That one always keeps its own second write.
+fn trying(inside: bool) -> str needs { sql.Db, tx.Manager, Audit, Shop } {
+    let out = ""
+    for what in ["nothing", "repository", "returning", "batch", "service", "sql.tx"] {
+        let r = try {
+            if inside { let r = reads_inside.in_tx(what)?; let _ = clear.in_tx()?; r } else { "saw ${reading.in_tx(what)?}" }
+        } catch { sql.Error.Transaction => "refused", e => "other" }
+        out.push("$what=$r ")
+    }
+    out.trim().clone()
+}
+@derive(tx.Transactional)
+fn clear() needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM orders".exec()? }
+
+@derive(tx.ReadOnly)
+fn resting() -> i64 needs { sql.Db, Nap } fails { sql.Error, Stopped } { let seen = n("SELECT count(*) FROM orders")?; Nap.nap()?; seen }
+/// One task writes while another is inside a read-only transaction.
+fn during() -> str needs { Env, Nap } fails { sql.Error } {
+    scope {
+        let t = fork { let r = try { "${resting.in_tx()?}" } catch { _ => "error" }; Notes.add("read"); r }
+        for _ in 0..200 { if Notes.all().contains("[nap]") { break }; std.tasks.sleep(std.time.millis(5)) ?? break }
+        let wrote = placing(1, 1, false)
+        let waited = Notes.all().contains("[read]")
+        // On PostgreSQL the write is over long before the reader wakes up.
+        let _ = std.tasks.Task.join_ok(move t)
+        "$wrote waited=$waited orders=${n("SELECT count(*) FROM orders")?}"
+    }
 }

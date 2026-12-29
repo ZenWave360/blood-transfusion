@@ -1,0 +1,4 @@
+needs `tx.Current`
+namespace library_tests
+@derive(tx.ReadOnly)
+fn publishes() needs { events.Publisher } fails { events.ListenerFailed, sql.Error } { events.publish(OrderShipped { id: 1 })? }

@@ -160,3 +160,39 @@ pub layer Signal: tx.CommitSignal needs { Other, Notes } {
     }
 }
 pub fn n(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
+
+/// A service that opens a writing transaction, so a read-only function reaches it without the compiler noticing.
+pub service Shop { fn order(id: i64) fails { sql.Error, events.ListenerFailed, Boom } }
+pub layer Shop.Live: Shop needs { sql.Db, tx.Manager, events.Publisher } { fn order(id: i64) fails { sql.Error, events.ListenerFailed, Boom } { place.in_tx(id, 1, false)? } }
+
+/// Another connection writes between the two reads.
+fn twice() -> str needs { sql.Db, Other } fails { sql.Error } {
+    let before = n("SELECT count(*) FROM audit")?
+    let _ = Other.count("INSERT INTO audit(id) VALUES(1) RETURNING id")
+    "$before ${n("SELECT count(*) FROM audit")?}"
+}
+@derive(tx.ReadOnly)
+pub fn snapshot() -> str needs { sql.Db, Other } fails { sql.Error } { twice()? }
+pub fn no_snapshot() -> str needs { sql.Db, Other } fails { sql.Error } { twice()? }
+/// Does what it is told, and says how many orders it saw.
+@derive(tx.ReadOnly)
+pub fn reading(what: str) -> i64 needs { sql.Db, Audit, Shop } fails { sql.Error, events.ListenerFailed, Boom } {
+    let seen = n("SELECT count(*) FROM orders")?
+    match what {
+        "repository" => Audit.record(1)?
+        "returning" => { let _ = n("INSERT INTO audit(id) VALUES(1) RETURNING id")? }
+        "batch" => { let _ = sql.Db.run_batch(.Auto, [sql.BatchOp { kind: .Returning, sql: "DELETE FROM stock RETURNING qty", params: [] }])? }
+        "service" => Shop.order(9)?
+        "sql.tx" => sql.tx { mut tx => let _ = tx.exec(sql"INSERT INTO audit(id) VALUES(1)")? }?
+        _ => ()
+    }
+    seen
+}
+/// Reads its own uncommitted order from a read-only function, and can write again after it.
+@derive(tx.Transactional)
+pub fn reads_inside(what: str) -> str needs { sql.Db, tx.Manager, Audit, Shop } fails { sql.Error } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    let r = try { "saw ${reading.in_tx(what)?}" } catch { sql.Error.Transaction => "refused", _ => "other" }
+    Audit.record(2)?
+    r
+}

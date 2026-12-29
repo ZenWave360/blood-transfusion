@@ -6,8 +6,8 @@ pub layer Open(_id: u64): tx.Current needs { tx.Manager } {
     fn after_commit(note: tx.Note) fails { sql.Error } { tx.Manager.remember(note)? }
 }
 /// The open transaction of one task. Only this library reads it.
-pub struct Frame { priv job: u64, priv root: u64, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
-priv struct Save { handle: u64, seq: u64, notes: u64 }
+pub struct Frame { priv job: u64, priv root: u64, priv read_only: bool, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
+priv struct Save { handle: u64, seq: u64, notes: u64, read_only: bool }
 pub fn no_frames() -> std.sync.Mutex<Vec<Frame>> { std.sync.Mutex.new<Vec<Frame>>([]) }
 
 priv fn mine(frames: Vec<Frame>) -> Option<u64> {
@@ -18,6 +18,25 @@ priv fn mine(frames: Vec<Frame>) -> Option<u64> {
 /// True when a call has no open transaction in its task: then it may only read.
 /// That also covers a task forked inside a transaction.
 pub fn outside(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> bool { scope is .Auto && !in_transaction(frames) }
+/// True when the call belongs to a read-only transaction, or to one opened inside a writing one.
+pub fn read_only(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> bool {
+    frames.with(|mut all: Vec<Frame>| -> bool {
+        let at: Option<u64> = match scope { .Auto => mine(all), .In(h) => owner(all, h) }
+        match at { .Some(i) => refuses_writes(all[i]), .None => false }
+    })
+}
+priv fn refuses_writes(f: Frame) -> bool {
+    if f.read_only { return true }
+    for s in f.saves { if s.read_only { return true } }
+    false
+}
+priv fn owner(frames: Vec<Frame>, id: u64) -> Option<u64> {
+    for i in 0..frames.len() {
+        if frames[i].root == id { return .Some(i) }
+        for s in frames[i].saves { if s.handle == id { return .Some(i) } }
+    }
+    .None
+}
 /// `sql.migrate` creates its own table outside a transaction. Only that exact text, from Blood 0.0.25, may pass.
 pub fn creates_migrations_table(kind: sql.BatchKind, s: str, dialect: sql.Dialect) -> bool {
     kind is .Exec && s == if dialect is .Sqlite {
@@ -89,16 +108,29 @@ pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 n
             .None => (0, 0)
         }
     })
+    let reads = mode is .ReadOnly
+    // A function that writes must not start at all here, even if it would only publish.
+    if mode is .Immediate && read_only(frames, .Auto) { fail sql.Error.Transaction }
     if open.0 == 0 {
         let root = sql.Db.begin(mode)?
-        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, next: 1000000, saves: [], notes: [] }) })
+        // One snapshot for the whole transaction. PostgreSQL's default takes a new one for every statement.
+        if reads && sql.Db.dialect() is .Postgres {
+            errdefer { let _ = (try sql.Db.rollback(root)).ok() }
+            let _ = sql.Db.run(.In(root), .Exec, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", [], 0)?
+        }
+        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, read_only: reads, next: 1000000, saves: [], notes: [] }) })
         root
     } else {
         sql.Db.run_savepoint(open.0, .Save, open.1)?
+        // PostgreSQL lifts this by itself when the savepoint ends.
+        if reads && sql.Db.dialect() is .Postgres {
+            errdefer { let _ = (try sql.Db.run_savepoint(open.0, .Rollback, open.1)).ok() }
+            let _ = sql.Db.run(.In(open.0), .Exec, "SET LOCAL transaction_read_only = on", [], 0)?
+        }
         // The high bit keeps it apart from the database's own ids, which SQLite counts from 1.
         let handle = std.sync.next_unique_id() | 0x8000_0000_0000_0000u64
         frames.with(|mut all: Vec<Frame>| -> () {
-            if mine(all) is .Some(i) { let at = all[i].notes.len(); all[i].saves.push(Save { handle, seq: open.1, notes: at }) }
+            if mine(all) is .Some(i) { let at = all[i].notes.len(); all[i].saves.push(Save { handle, seq: open.1, notes: at, read_only: reads }) }
         })
         handle
     }

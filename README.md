@@ -106,7 +106,7 @@ Sería el estilo de `@derive(http.Api)`: un `service` con una operación por lis
 | | |
 |---|---|
 | Blood hoy | `needs`/`fails`, capas encadenadas, `bundle`, `@derive` sobre funciones que genera capas, `sql.tx_write`, `sql.InTx`, `std.tasks` |
-| Librería (`lib/`, unas 600 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
+| Librería (`lib/`, unas 780 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
 | Herramienta externa | registro automático: `gen_listeners.sh` escribe un bundle por módulo |
 | Cambio en el compilador | que un deriver enumere los listeners de todo el programa: solo ve su propio destino y lo que este alcanza |
 
@@ -119,6 +119,17 @@ El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una
 - Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
 - Cualquier error tipado hace rollback.
 - Publicar fuera de una transacción no compila.
+
+### Transacciones de solo lectura
+
+```blood
+@derive(tx.ReadOnly)
+fn report(id: i64) -> Report needs { sql.Db } fails { sql.Error } { ... }
+
+report.in_tx(1)?
+```
+
+Todas las lecturas ven la misma foto de los datos, aunque otra conexión confirme cambios en medio. No puede escribir ni publicar: si lo declara, no compila; si llega a través de un servicio, falla con `sql.Error.Transaction`. En PostgreSQL usa `REPEATABLE READ`. **En SQLite ocupa la única conexión de escritura mientras dura**, y las demás escrituras esperan. Para una sola consulta no compensa.
 
 ### Toda escritura necesita `in_tx`
 

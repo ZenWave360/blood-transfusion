@@ -1,0 +1,4 @@
+a read-only function cannot publish or call an `in_tx` function
+namespace library_tests
+@derive(tx.ReadOnly)
+fn publishes() needs { tx.Current, events.Publisher } fails { events.ListenerFailed, sql.Error } { events.publish(OrderShipped { id: 1 })? }

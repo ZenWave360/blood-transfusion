@@ -23,9 +23,14 @@ pub service Manager {
 /// On a function, writes `<name>.in_tx`.
 @deriver(derive_tx, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin, commit, abort, Current, Manager, sql.Db])
 pub trait Transactional {}
+/// On a function that only reads, writes `<name>.in_tx`: all its reads see the same snapshot, and it cannot write or publish.
+/// From another read-only function, call it without `in_tx`.
+@deriver(derive_tx, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin_read, commit, abort, Current, Manager, sql.Db])
+pub trait ReadOnly {}
 
 /// Used by the generated code.
 priv fn begin() -> u64 needs { sql.Db } fails { sql.Error } { sql.Db.begin(.Immediate)? }
+priv fn begin_read() -> u64 needs { sql.Db } fails { sql.Error } { sql.Db.begin(.ReadOnly)? }
 /// Best effort: the function's own error is the one worth reporting.
 priv fn abort(id: u64) needs { sql.Db } { let _ = (try sql.Db.rollback(id)).ok() }
 priv fn commit(id: u64) needs { sql.Db } fails { sql.Error } { sql.Db.commit(id)? }
@@ -40,6 +45,10 @@ priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
     for d in sig.needs {
         if std.meta.def_info(s, d).path == "std.tasks.Tasks" { return .Refuse { field: "", reason: "a transactional function cannot start tasks" } }
     }
+    let reads = std.meta.def_info(s, s.trait_def).name == "ReadOnly"
+    for d in sig.needs {
+        if reads && (d.id == s.uses[4].id || d.id == s.uses[5].id) { return .Refuse { field: "", reason: "a read-only function cannot publish or call an `in_tx` function" } }
+    }
     let b = std.meta.builder(s)
     let target = s.target
     let args: Vec<std.meta.CallArg> = []
@@ -47,13 +56,13 @@ priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
     let call = if sig.fails.len() == 0 { quote { $target(..$args) } } else { quote { $target(..$args)? } }
     let id = std.meta.local(mut b, "tx_id")
     let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.uses[0], type_args: [], has_member: false, member: "", args: [std.meta.read_arg(id)] })
-    let work = std.meta.push_expr(mut b, std.meta.ExprNode.ProvideItems { items: [.Wiring { item: std.meta.read_arg(layer) }], body: call })
+    let work = if reads { call } else { std.meta.push_expr(mut b, std.meta.ExprNode.ProvideItems { items: [.Wiring { item: std.meta.read_arg(layer) }], body: call }) }
     let done = std.meta.local(mut b, "tx_out")
     let finish = quote { commit($id)?; $done }
     let run = std.meta.push_expr(mut b, std.meta.ExprNode.Let { name: "tx_out", ty: sig.return_type, value: work, body: finish })
     let undo = quote { abort($id) }
     let safe = std.meta.push_expr(mut b, std.meta.ExprNode.Errdefer { action: undo, body: run })
-    let start = quote { begin()? }
+    let start = if reads { quote { begin_read()? } } else { quote { begin()? } }
     let id_ty = std.meta.u64_ty(mut b)
     let body = std.meta.push_expr(mut b, std.meta.ExprNode.Let { name: "tx_id", ty: id_ty, value: start, body: safe })
     // The caller supplies the joining Db; `tx.Current` comes from here.

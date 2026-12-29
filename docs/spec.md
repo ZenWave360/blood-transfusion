@@ -61,7 +61,16 @@ pub fn place(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql
 place.in_tx(1)?
 ```
 
-Only `in_tx` provides `tx.Current`, and `events.publish` needs it.
+Only this `in_tx` provides `tx.Current`, and `events.publish` needs it.
+
+A function that only reads can ask for one consistent snapshot:
+
+```blood
+@derive(tx.ReadOnly)
+fn report(id: i64) -> Report needs { sql.Db } fails { sql.Error } { ... }
+
+report.in_tx(1)?
+```
 
 The complete `provide`, with the listeners of each module once:
 
@@ -156,7 +165,6 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 - A nested transaction is a savepoint. If its error propagates, everything rolls back. If the caller catches it, only the nested work is undone.
 - Nothing is durable until the outermost commit.
 - `tx` offers a generic after-commit signal. It fires once after the outermost commit, never after a rollback, and never before the commit is visible to another connection.
-- Publishing an event inside a read-only transaction is an error.
 - Publishing an event outside a transaction does not compile.
 - A listener's own events join the transaction that called it. If the listener fails, they are forgotten with its other work.
 - An `Independent` listener that publishes directly does not compile. It can call an `in_tx` function that publishes.
@@ -167,6 +175,13 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 - **On SQLite it is a check of the SQL text.** It accepts `SELECT`, `VALUES`, and a `WITH` without writing keywords. It rejects everything else, including unusual reads such as `EXPLAIN` and `PRAGMA`.
 - **`SELECT ... FOR UPDATE` needs `in_tx`.** PostgreSQL refuses it outside. SQLite has no such statement.
 - **Creating the schema at startup** works outside `in_tx` with `sql.exec_script` and with `sql.migrate`. `sql.migrate` creates its own table first, and that one statement is allowed by comparing its whole text, on both databases. If a later Blood version changes that text, `sql.migrate` fails with `sql.Error.Transaction` until the library is updated.
+
+**`tx.ReadOnly`: several reads, one snapshot.** Reads outside `in_tx` cannot write either, but each one sees the newest data. Inside a read-only transaction another connection's commits are not seen. For a single query it is not worth it: it adds the round trips of a transaction.
+- A read-only function that needs `tx.Current` or `tx.Manager` does not compile. So it cannot publish, or call an `in_tx` function. It calls other read-only functions without `in_tx`.
+- A write that it reaches through a service fails with `sql.Error.Transaction`, also if the service opens its own `in_tx`.
+- On PostgreSQL it uses `REPEATABLE READ`, and the server refuses the writes.
+- On SQLite it uses the text check described above. **It holds the only write connection while it is open**, so every other write in the application waits: keep it short.
+- Inside a writing transaction it is a savepoint. It sees that transaction's uncommitted changes, has no snapshot of its own, and still refuses to write.
 
 Known limits:
 - **Forked tasks.** A child task does not join the transaction. It may not see uncommitted changes, and if it opens its own `in_tx`, that commits on its own. A transactional function that needs `std.tasks.Tasks` does not compile, but a layer that forks internally is not detected.
@@ -201,12 +216,13 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] An error of the `with_delivery` block stops the worker cleanly and reaches the caller unchanged.
 - [x] An application that publishes without `with_delivery` or the opt-out does not compile.
 - [x] With the opt-out, no `Independent` event is lost silently.
+- [x] Two reads of a `tx.ReadOnly` function see the same data while another connection commits, and it cannot write or publish.
 - [x] `tx` can be used without `events`: the package does not depend on it.
 - [x] A project outside the repository can use the three packages from Git.
 
 ## 8. Implemented today
 
-Milestone 1 is done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
+Milestones 1 and 2 are done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
 - `in_tx` and the delivery of `AfterCommit` rows both use the joining layer. A listener's writes, its events and the row's status commit together.
 - The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer. A `main` that only declares `needs { std.Log }` compiles and loses them.
 - Writes outside a transaction are refused, as section 6 says. `Independent` listeners sit above the publisher, in their own chain.
@@ -216,7 +232,6 @@ Differences from the target:
 
 | Today | Target | Milestone |
 |---|---|---|
-| No read-only transactions | section 6 | 2 |
 | A row with an unknown listener becomes `error` | it is left untouched and reported | 3 |
 | The worker polls for pending rows; the signal is not used yet | the signal wakes the dispatcher | 3 |
 | Three statuses, one attempt, a trapping listener stays `pending` | the lifecycle of section 5 | 3 |
@@ -228,6 +243,7 @@ Differences from the target:
 - A layer uses the `sql.Db` of the place where it is provided. So one layer over `sql.Db` keeps the open transaction of each task, by `std.tasks.job_id()`, and sends every call to it.
 - A block cannot receive a service from the function that runs it, only a value. That is why `with_delivery` gives a `worker`, and `Publisher.Delivered` turns it into the permission to publish.
 - A listener cannot need the publisher that calls it (`provider_cycle`). Its events are kept as notes of the transaction, and that publisher collects them.
+- Blood's own read-only mode is `READ COMMITTED` on PostgreSQL, a new snapshot for each statement, and nothing enforces it on SQLite. That is why the library adds both.
 - `sql.pg` has a public pool, so a layer can own it. `sql.sqlite` does not, which is why SQLite needs `tx.sqlite.Join`.
 - `sql` marks each call as a query or a write by the function used, not by the SQL, so `query_as` can send an `INSERT ... RETURNING`. That is why the database, or the text, must decide.
 - On PostgreSQL a batch is one transaction that ends by itself, also after an error. `tx.pg.Open` marks it read-only from inside, so the pool gets a clean connection back. With `BEGIN`, a failed query left the transaction open and the pool discarded the connection.
@@ -249,7 +265,7 @@ Differences from the target:
 ## 11. Milestones
 
 1. **Joining the transaction.** Done.
-2. **Library structure.** Separate the library from the examples and settle the public names. Add read-only transactions.
+2. **Library structure.** Done: library apart from the examples, public names, `with_delivery`, read-only transactions.
 3. **Durability.** The registry lifecycle on SQLite on disk and PostgreSQL: the dispatcher queue, claims, leases, retries, abandonment, recovery, retention, and listeners outside a transaction.
 4. **Forgotten listeners.** Resolve open question 2.
 5. **Release.** README, runnable example and CI.

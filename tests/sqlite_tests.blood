@@ -63,3 +63,8 @@ test "sqlite: a block without the table" { provide { std.sys.Host, std.tasks.Poo
 test "sqlite: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("published while stopping")? == expected("published while stopping") } }
 test "sqlite: publishing without delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("publishing without delivery")? == expected("publishing without delivery") } }
 test "sqlite: publishing without delivery or log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("publishing without delivery or log")? == expected("publishing without delivery or log") } }
+test "sqlite: read-only snapshot" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("read-only snapshot")? == expected("read-only snapshot") } }
+test "sqlite: read-only refuses writes" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("read-only refuses writes")? == expected("read-only refuses writes") } }
+test "sqlite: read-only inside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("read-only inside a transaction")? == expected("read-only inside a transaction") } }
+/// SQLite has one write connection, and a transaction that only reads holds it too.
+test "sqlite: a write during a read-only transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a write during a read-only transaction")? == "ok waited=true orders=1" } }

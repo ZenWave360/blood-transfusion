@@ -184,3 +184,11 @@ test "pg: published while stopping" { provide { std.sys.Host, std.tasks.PoolTask
 test "pg: publishing without delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publishing without delivery", "transfusion_test_publishing_without_delivery", "")? == expected("publishing without delivery") } }
 @tag("postgres")
 test "pg: publishing without delivery or log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publishing without delivery or log", "transfusion_test_publishing_without_delivery_or_log", "")? == expected("publishing without delivery or log") } }
+@tag("postgres")
+test "pg: read-only snapshot" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only snapshot", "transfusion_test_read_only_snapshot", "")? == expected("read-only snapshot") } }
+@tag("postgres")
+test "pg: read-only refuses writes" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only refuses writes", "transfusion_test_read_only_refuses_writes", "")? == expected("read-only refuses writes") } }
+@tag("postgres")
+test "pg: read-only inside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only inside a transaction", "transfusion_test_read_only_inside_a_transaction", "")? == expected("read-only inside a transaction") } }
+@tag("postgres")
+test "pg: a write during a read-only transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a write during a read-only transaction", "transfusion_test_a_write_during_a_read_only_transaction", "")? == "ok waited=false orders=1" } }
