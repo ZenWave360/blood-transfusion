@@ -49,9 +49,19 @@ Blood 0.0.25 offers no way to detect the fork. Tried:
 | A layer that holds the scope open | `unsupported construct: layer_step` |
 | `scope_context`, `std.rt` | sealed |
 
-`pending/` holds two tested patches against milestone 1. Neither is in the library:
+`pending/` holds two tested patches against milestone 1, now both applied to the library:
 - `strict_writes.patch`: a write with no open transaction in its task fails with `sql.Error.Transaction`. It stops both cases on both databases.
 - `independent_listeners.patch`: an `Independent` listener can call an `in_tx` function that publishes. Today that does not compile.
+
+`strict_writes` was not enough. It looks at which `sql` function was called, so `INSERT ... RETURNING` through `query_as` or `scalar` escaped it, and it refused the first statement of `sql.migrate`. The library now asks PostgreSQL to refuse writes, and reads the SQL text on SQLite.
+
+Three ways to run one query outside a transaction on PostgreSQL. Median / p95 in microseconds of a primary-key `SELECT`, release build, the three interleaved in one process:
+
+| | Local, 4000 each | Local, second run | 5 ms added delay, 300 each | Server connections after 100 failed queries |
+|---|---|---|---|---|
+| no protection | 367 / 563 | 389 / 553 | 6056 / 6244 | not measured |
+| `BEGIN READ ONLY`, query, `COMMIT` in a batch | 387 / 601 | 409 / 602 | 6107 / 6312 | 100 |
+| mark the batch read-only (chosen) | 387 / 588 | 406 / 591 | 6108 / 6281 | 1 |
 
 In the prototype a listener that publishes does not compile (`provider_cycle`). B, C and D queue its events in `events.Outbox`, and the publisher that called it drains them.
 

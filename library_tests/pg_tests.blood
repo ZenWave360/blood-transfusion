@@ -1,4 +1,4 @@
-/// Needs a PostgreSQL server: `./test.sh` starts one. Each test makes its own database, `transfusion_test_*`.
+/// Needs a PostgreSQL server: `./test_pg.sh` starts one. Each test makes its own database, `transfusion_test_*`.
 namespace library_tests
 
 fn server(db: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("TRANSFUSION_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432"}/$db" }
@@ -58,6 +58,8 @@ test "pg: after timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { asser
 
 fn run_pg(name: str) -> str needs { Env } fails { sql.Error } {
     match name {
+        "hidden writes" => hidden()?
+        "failed reads" => failed_reads()?
         "lost connection" => "${try { killed.in_tx()?; "ok" } catch { _ => "error" }} ${left()} ${usable()}"
         "cancelled statement" => "${cancelled_while(false)} ${left()} ${usable()}"
         "cancelled commit" => "${cancelled_while(true)} ${usable()}"
@@ -89,15 +91,77 @@ fn cancelled_while(commit: bool) -> str needs { sql.Db, tx.Scope, std.tasks.Task
     }
 }
 @tag("postgres")
-test "pg: after losing the connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost connection", "transfusion_test_only_lost", "")? == "error left=0 write=1 noted=no rolled=boom:0 committed=ok:1" } }
+test "pg: after losing the connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost connection", "transfusion_test_only_lost", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
-test "pg: after a cancellation during a statement" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled statement", "transfusion_test_only_statement", "")? == "error left=0 write=1 noted=no rolled=boom:0 committed=ok:1" } }
+test "pg: after a cancellation during a statement" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled statement", "transfusion_test_only_statement", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
-test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=1 noted=no rolled=boom:0 committed=ok:1" } }
+test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
 test "pg: the joining layer refuses a database provided apart" {
     provide { std.sys.Host, tx.AfterCommit.None } {
         let r = try { provide { sql.pg.Open(tx.pg.config(server("postgres"))?), Audit.Sql } { provide { tx.Joining } { Audit.record(1)? } }; "ok" } catch { e => "sql $e" }
         assert r == "sql Error.Usage"
     }
+}
+@tag("postgres")
+test "pg: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("independent listener that calls in_tx", "transfusion_test_independent_in_tx", "")? == expected("independent listener that calls in_tx") } }
+@tag("postgres")
+test "pg: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("repository with a timeout", "transfusion_test_repository_with_a_timeout", "")? == expected("repository with a timeout") } }
+@tag("postgres")
+test "pg: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("repository that forks", "transfusion_test_repository_that_forks", "")? == expected("repository that forks") } }
+@tag("postgres")
+test "pg: query functions that write, outside" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("query functions that write, outside", "transfusion_test_query_functions_that_write_outside", "")? == expected("query functions that write, outside") } }
+@tag("postgres")
+test "pg: query functions that write, with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("query functions that write, with a timeout", "transfusion_test_query_functions_that_write_with_a_timeout", "")? == expected("query functions that write, with a timeout") } }
+@tag("postgres")
+test "pg: schema at startup" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("schema at startup", "transfusion_test_schema_at_startup", "")? == expected("schema at startup") } }
+@tag("postgres")
+test "pg: independent listener that writes alone" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("independent listener that writes alone", "transfusion_test_independent_listener_that_writes_alone", "")? == expected("independent listener that writes alone") } }
+@tag("postgres")
+test "pg: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("batches that write", "transfusion_test_batches_that_write", "")? == expected("batches that write") } }
+@tag("postgres")
+test "pg: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("almost the migrations table", "transfusion_test_almost_the_migrations_table", "")? == expected("almost the migrations table") } }
+
+// Outside a transaction the server refuses every write.
+
+@tag("postgres")
+test "pg: hidden writes" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("hidden writes", "transfusion_test_hidden_writes", SNEAKY)? == "read=ok lock=no insert=no delete=no function=no sequence=no unlock=no | in_tx=ok orders=0 stock=100 audit=1 publications=0" } }
+const SNEAKY: str = "CREATE SEQUENCE seq; CREATE FUNCTION sneaky() RETURNS bigint LANGUAGE sql AS 'INSERT INTO audit(id) VALUES(9) RETURNING id'"
+fn hidden() -> str needs { Env } fails { sql.Error } {
+    let out = ""
+    for w in [
+        ("read", "WITH x AS (SELECT 3::bigint AS updated) SELECT updated FROM x"),
+        ("lock", "SELECT qty FROM stock FOR UPDATE"),
+        ("insert", "WITH x AS (INSERT INTO audit(id) VALUES(8) RETURNING id) SELECT id FROM x"),
+        ("delete", "WITH x AS (DELETE FROM stock RETURNING qty) SELECT qty FROM x"),
+        ("function", "SELECT sneaky()"),
+        ("sequence", "SELECT nextval('seq')"),
+        ("unlock", "WITH x AS (SELECT set_config('transaction_read_only', 'off', true)) SELECT sneaky() FROM x"),
+    ] { out.push("${w.0}=${match ask_now(w.1) { "wrote" => "ok", "sql Error.Transaction" => "no", other => other }} ") }
+    let inside = try { sneaky.in_tx()?; "ok" } catch { e => "sql $e" }
+    "$out| in_tx=$inside ${state()?}"
+}
+@derive(tx.Transactional)
+fn sneaky() needs { sql.Db } fails { sql.Error } {
+    let _ = n("SELECT sneaky()")?
+    let _ = n("SELECT qty FROM stock FOR UPDATE")?
+}
+
+/// Each server process is one connection. A failed query must not cost one.
+@tag("postgres")
+test "pg: failed reads keep their connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("failed reads", "transfusion_test_failed_reads", "")? == "failed=100 connections=1 next=1 | killed: failed next=1 same=false" } }
+fn failed_reads() -> str needs { Env } fails { sql.Error } {
+    let pids: Vec<i64> = [n("SELECT pg_backend_pid()::bigint")?]
+    let failed: u64 = 0
+    for i in 0u64..100 {
+        let q = ["SELECT qty FROM missing", "SELECT 1 / (qty - 100) FROM stock", "INSERT INTO audit(id) VALUES(1) RETURNING id", "SELEC"][i % 4]
+        if ask_now(q) != "wrote" { failed += 1 }
+        let pid = n("SELECT pg_backend_pid()::bigint")?
+        if !pids.contains(pid) { pids.push(pid) }
+    }
+    let next = n("SELECT 1::bigint")?
+    // Here the state is unknown, so the pool must replace the connection.
+    let killed = ask_now("SELECT pg_terminate_backend(pg_backend_pid())::int::bigint")
+    let after = n("SELECT 1::bigint")?
+    "failed=$failed connections=${pids.len()} next=$next | killed: ${if killed == "wrote" { "ok" } else { "failed" }} next=$after same=${pids.contains(n("SELECT pg_backend_pid()::bigint")?)}"
 }

@@ -50,6 +50,8 @@ El deriver lee la firma (evento, `needs`, `fails`) y genera la capa `send_confir
 | `events.AfterCommit` | en el worker, tras el commit | estado `error` |
 | `events.Independent` | en el worker, haya commit o rollback | se registra en `std.Log`, sin estado guardado |
 
+**Los fallos de un listener `Independent` se pierden si la aplicación no provee una capa de `std.Log`.** Un `main` que solo declara `needs { std.Log }` compila y usa una capa que lo descarta todo.
+
 ## Alternativa C: un servicio de listeners por módulo (sin comprobar)
 
 Sería el estilo de `@derive(http.Api)`: un `service` con una operación por listener y el modo como atributo de cada operación. El módulo registraría una sola capa. A cambio, el código de cada listener queda separado de su declaración, en otra capa.
@@ -73,11 +75,44 @@ El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una
 - Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
 - Cualquier error tipado hace rollback.
 - Publicar fuera de una transacción no compila.
-- Una tarea lanzada con `fork` no se une a la transacción. Ver los límites en la [especificación](docs/spec.md).
+
+### Toda escritura necesita `in_tx`
+
+Fuera de `in_tx` solo se puede leer. Cualquier escritura falla con `sql.Error.Transaction` y no escribe nada:
+
+```blood
+fn rename(id: i64, name: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE customer SET name = $name WHERE id = $id".exec()?
+}
+
+rename(1, "Ana")?          // sql.Error.Transaction
+```
+
+Se arregla con el derive y llamando a `in_tx`:
+
+```blood
+@derive(tx.Transactional)
+fn rename(id: i64, name: str) needs { sql.Db } fails { sql.Error } { ... }
+
+rename.in_tx(1, "Ana")?
+```
+
+Si el error aparece en un listener `Independent`, llega al log como `independent listener orders.notify failed: sql.Error.Transaction`. El listener debe llamar a una función `in_tx`.
+
+- **PostgreSQL lo garantiza:** rechaza también `INSERT ... RETURNING`, un `WITH` que escribe y un `SELECT` que llama a una función que escribe.
+- **En SQLite es una comprobación del texto del SQL.** Rechaza lecturas poco comunes, como `EXPLAIN` o `PRAGMA`.
+- **`SELECT ... FOR UPDATE` necesita `in_tx`.**
+- **Crear el esquema al arrancar** funciona sin `in_tx`, con `sql.exec_script` o con `sql.migrate`.
 
 ## Límites
 
 - **Un listener que no está en el bundle no se ejecuta y nadie avisa.** Ni `blood check` ni `blood lint` lo detectan. `gen_listeners.sh` lo cubre.
 - **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
 - **Entrega al menos una vez.** El trabajo del listener y su cambio de estado van en la misma transacción, pero un efecto externo puede repetirse.
+- **Una tarea hija no se une a la transacción.** Si abre su propio `in_tx`, hace commit por su cuenta. Puede no ver los cambios aún sin confirmar.
+- **`exec_script` no se comprueba** fuera de una transacción.
 - **Sin hacer:** varios workers, reintentos y recuperación. El nombre del tipo del evento queda guardado, así que renombrarlo rompe las filas pendientes.
+
+## Licencia
+
+[MIT](LICENSE).

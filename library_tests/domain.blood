@@ -18,6 +18,29 @@ pub layer Audit.Sql: Audit needs { sql.Db } {
     fn record(id: i64) fails { sql.Error } { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
 }
 
+/// The same repository, but its write runs in another task.
+pub layer Audit.Timed: Audit needs { sql.Db, std.tasks.Tasks } {
+    fn record(id: i64) fails { sql.Error } {
+        try { with_timeout(std.time.millis(8000)) { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? } } catch { std.tasks.Timeout {} => fail sql.Error.Internal, e => fail e }
+    }
+}
+pub layer Audit.Forked: Audit needs { sql.Db, std.tasks.Tasks } {
+    fn record(id: i64) fails { sql.Error } {
+        scope {
+            let t = fork { let _ = sql"INSERT INTO audit(id) VALUES($id)".exec()? }
+            std.tasks.Task.join(move t)?
+        }
+    }
+}
+
+/// Runs any query in another task.
+pub service Ask { fn ask(q: str) -> i64 fails { sql.Error } }
+pub layer Ask.Timed: Ask needs { sql.Db, std.tasks.Tasks } {
+    fn ask(q: str) -> i64 fails { sql.Error } {
+        try { with_timeout(std.time.millis(8000)) { n(q)? } } catch { std.tasks.Timeout {} => fail sql.Error.Internal, e => fail e }
+    }
+}
+
 @derive(events.InTransaction)
 pub fn reserve_stock(e: OrderPlaced) needs { sql.Db } fails { OutOfStock, sql.Error } {
     let changed = sql"UPDATE stock SET qty = qty - ${e.qty} WHERE qty >= ${e.qty}".exec()?
@@ -36,6 +59,18 @@ pub fn ship(e: OrderPlaced) needs { sql.Db, tx.Current, events.EventPublisher } 
 pub fn count_shipped(_e: OrderShipped) {}
 @derive(events.Independent)
 pub fn always_fails(_e: OrderPlaced) fails { Boom } { fail Boom {} }
+/// No transaction of its own, but the function it calls opens one and publishes in it.
+@derive(events.Independent)
+pub fn follow_up(e: Tagged) needs { sql.Db, tx.Scope, events.EventPublisher } fails { sql.Error, events.Failed, Boom } {
+    if e.tag == "follow" { place.in_tx(50, 1, false)? }
+    if e.tag == "fail" { place.in_tx(60, 1, true)? }
+}
+
+/// Writes without `in_tx`, which is refused.
+@derive(events.Independent)
+pub fn writes_alone(e: Tagged) needs { sql.Db } fails { sql.Error } {
+    if e.tag == "alone" { let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()? }
+}
 
 /// A listener that publishes inside a transaction of its own, which then fails.
 @derive(tx.Transactional)
@@ -65,10 +100,12 @@ pub fn nested(boom: bool) needs { sql.Db, tx.Scope, events.EventPublisher } fail
     if boom { fail Boom {} }
 }
 @derive(tx.Transactional)
+pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.EventPublisher } fails { sql.Error, events.Failed } { events.publish(Tagged { tag: tag.clone() })? }
+@derive(tx.Transactional)
 pub fn shipped() needs { sql.Db, tx.Current, events.EventPublisher } fails { sql.Error, events.Failed } { events.publish(OrderShipped { id: 1 })? }
 
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
-pub bundle Listening = { events.Listeners.None, reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener }
+pub bundle Listening = { events.Listeners.None, events.Independents.None, reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener }
 pub bundle Wiring = { Audit.Sql, Listening, events.EventPublisher.Transactional, Gate.Sleep }
 
 pub const TABLES: str = "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL); CREATE TABLE stock(qty BIGINT NOT NULL); INSERT INTO stock VALUES(100); CREATE TABLE audit(id BIGINT NOT NULL); CREATE TABLE shipments(id BIGINT NOT NULL); CREATE TABLE child(parent BIGINT NOT NULL REFERENCES orders(id) DEFERRABLE INITIALLY DEFERRED)"

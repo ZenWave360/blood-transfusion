@@ -1,7 +1,7 @@
 namespace app
 
 /// Everything above the database. The listeners are provided once, and join whatever transaction is open.
-pub bundle Modules = { tx.Joining, tx.AfterCommit.None, events.Listeners.None, inventory.Module, notify.Module, events.EventPublisher.Transactional }
+pub bundle Modules = { tx.Joining, tx.AfterCommit.None, events.Listeners.None, events.Independents.None, inventory.Module, notify.Module, events.EventPublisher.Transactional }
 
 /// One use case, one transaction. It does not know who listens.
 fn place_order(id: i64, qty: i64) needs { sql.Db, tx.Scope, events.EventPublisher } fails { sql.Error, events.Failed } {
@@ -16,7 +16,7 @@ pub layer Log.Stderr: std.Log needs { std.sys.Stdio } {
     fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
 }
 
-fn worker(stop: std.tasks.CancelToken) needs { events.Listeners, events.EventPublisher, events.Detached, sql.Db, tx.Scope, std.Log, std.tasks.Tasks } {
+fn worker(stop: std.tasks.CancelToken) needs { events.Listeners, events.Independents, events.EventPublisher, events.Detached, sql.Db, tx.Scope, std.Log, std.tasks.Tasks } {
     while !stop.is_cancelled() {
         let _ = events.deliver_detached()
         let _ = events.deliver_pending() ?? 0

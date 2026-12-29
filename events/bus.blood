@@ -24,19 +24,15 @@ pub const PUBLISHED: str = "events.published"
 /// Events published by a listener, until the publisher that called it takes them.
 priv const DEFERRED: str = "events.deferred"
 
-/// Listeners that run whatever the transaction does. Provide it outside the transaction.
+/// Every published event, whatever the transaction does, until `deliver_detached` takes it. Provide it outside the transaction.
 pub shareable service Detached {
-    fn push(listener: str, e: Envelope)
-    fn take() -> Vec<(str, Envelope)>
+    fn push(e: Envelope)
+    fn take() -> Vec<Envelope>
 }
 pub layer Detached.Memory: Detached {
-    let queue: std.sync.Shared<std.sync.Mutex<Vec<(str, Envelope)>>> = std.sync.Shared.new_mutex<Vec<(str, Envelope)>>([])
-    fn push(listener: str, e: Envelope) {
-        std.sync.Shared.with_mutex(queue, { mut q => q.push((listener.clone(), e.clone())) })
-    }
-    fn take() -> Vec<(str, Envelope)> {
-        std.sync.Shared.with_mutex(queue, { mut q => std.mem.replace<Vec<(str, Envelope)>>(mut q, []) })
-    }
+    let queue: std.sync.Shared<std.sync.Mutex<Vec<Envelope>>> = std.sync.Shared.new_mutex<Vec<Envelope>>([])
+    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push(e.clone()) }) }
+    fn take() -> Vec<Envelope> { std.sync.Shared.with_mutex(queue, { mut q => std.mem.replace<Vec<Envelope>>(mut q, []) }) }
 }
 
 /// The publisher a listener sees. The generated listener layer provides it.
@@ -65,16 +61,16 @@ pub layer EventPublisher.Transactional: EventPublisher needs { Listeners, Detach
         let at: u64 = 0
         while at < todo.len() {
             let now = todo[at].clone()
+            Detached.push(now)
             let subs: Vec<Subscription> = []
             Listeners.subscriptions(now.kind, mut subs)
             for s in subs {
                 match s.phase {
-                    .InTransaction => ()
+                    .InTransaction | .Independent => ()
                     .AfterCommit => {
                         let row = sql"INSERT INTO event_publication(listener, kind, payload, status, error) VALUES(${s.listener}, ${now.kind}, ${now.payload}, 'pending', '') RETURNING id".returning_one<Key>()?
                         tx.Scope.remember(tx.Note { topic: PUBLISHED, id: row.id, data: "" })?
                     }
-                    .Independent => Detached.push(s.listener, now)
                 }
             }
             // Last, so a refusal here cannot stop an independent listener from being queued.
@@ -93,24 +89,33 @@ fn attempt(p: Publication) needs { sql.Db, Listeners, EventPublisher, tx.Scope, 
     let _ = sql"UPDATE event_publication SET status = 'processed', error = '' WHERE id = ${p.id}".exec()?
 }
 
+@derive(tx.Transactional)
+fn record_error(id: i64, error: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE event_publication SET status = 'error', error = $error WHERE id = $id".exec()?
+}
+
 /// Delivers every pending publication and records how each listener ended.
 pub fn deliver_pending() -> u64 needs { Listeners, EventPublisher, sql.Db, tx.Scope } fails { sql.Error } {
     let rows = sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE status = 'pending' ORDER BY id".query_as<Publication>()?
     for p in rows {
         let error = try { attempt.in_tx(p)?; "" } catch { Failed { error, .. } => error, e => "sql.$e" }
         if error != "" {
-            let _ = sql"UPDATE event_publication SET status = 'error', error = $error WHERE id = ${p.id}".exec()?
+            record_error.in_tx(p.id, error)?
         }
     }
     rows.len()
 }
 
-/// Runs the detached listeners, logs each failure and returns how many failed.
-pub fn deliver_detached() -> u64 needs { Listeners, Detached, std.Log } {
+/// Runs the independent listeners of every queued event, logs each failure and returns how many failed.
+pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
     let bad: u64 = 0
-    for item in Detached.take() {
-        try { Listeners.invoke(item.0, item.1)? } catch {
-            Failed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
+    for e in Detached.take() {
+        let subs: Vec<Subscription> = []
+        Independents.subscriptions(e.kind, mut subs)
+        for s in subs {
+            try { Independents.invoke(s.listener, e)? } catch {
+                Failed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
+            }
         }
     }
     bad

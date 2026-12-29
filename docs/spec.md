@@ -70,7 +70,7 @@ The database is provided with a layer that joins the open transaction. Listeners
 
 - **InTransaction.** The error rolls the transaction back when it leaves the transactional function. If the use case catches it and continues, nothing rolls back.
 - **AfterCommit.** If the transaction rolls back, the listener never receives the event. A listener with slow external effects can explicitly opt out of its transaction. Its status change is then committed separately.
-- **Independent.** It may run before the transaction ends, so it must not assume that the publisher's data exists. If it needs that data, use `AfterCommit`. Its queue is in memory and is lost on restart.
+- **Independent.** It may run before the transaction ends, so it must not assume that the publisher's data exists. If it needs that data, use `AfterCommit`. Its queue is in memory and is lost on restart. It has no transaction of its own: to write or to publish, it calls an `in_tx` function. Its failures are lost if the application provides no `std.Log` layer.
 - `AfterCommit` and `Independent` listeners are queued before `InTransaction` ones run. A synchronous failure cannot stop an independent listener.
 
 ## 5. Publication log
@@ -118,12 +118,19 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 - Publishing an event inside a read-only transaction is an error.
 - Publishing an event outside a transaction does not compile.
 - A listener's own events join the transaction that called it. If the listener fails, they are forgotten with its other work.
-- An `Independent` listener has no transaction, so one that publishes does not compile.
+- An `Independent` listener that publishes directly does not compile. It can call an `in_tx` function that publishes.
 - On PostgreSQL a failed statement blocks its whole transaction. To catch a database error and continue, put that work in a nested `in_tx`.
 
+**Every write needs `in_tx`. Outside it, only reads are allowed.** Anything else fails with `sql.Error.Transaction` and writes nothing. This also stops a write from a task forked inside a transaction, for example through `with_timeout` in a repository.
+- **PostgreSQL enforces it.** A query outside a transaction runs in a read-only one, in the same round trip. The server refuses `INSERT ... RETURNING`, a `WITH` that writes, and a `SELECT` that calls a writing function.
+- **On SQLite it is a check of the SQL text.** It accepts `SELECT`, `VALUES`, and a `WITH` without writing keywords. It rejects everything else, including unusual reads such as `EXPLAIN` and `PRAGMA`.
+- **`SELECT ... FOR UPDATE` needs `in_tx`.** PostgreSQL refuses it outside. SQLite has no such statement.
+- **Creating the schema at startup** works outside `in_tx` with `sql.exec_script` and with `sql.migrate`. `sql.migrate` creates its own table first, and that one statement is allowed by comparing its whole text, on both databases. If a later Blood version changes that text, `sql.migrate` fails with `sql.Error.Transaction` until the library is updated.
+
 Known limits:
-- **Forked tasks.** A forked task does not join the transaction: its writes commit on their own. A transactional function that needs `std.tasks.Tasks` does not compile.
-- **Layers that fork.** A layer that forks internally, or uses `with_timeout`, is not detected.
+- **Forked tasks.** A child task does not join the transaction. It may not see uncommitted changes, and if it opens its own `in_tx`, that commits on its own. A transactional function that needs `std.tasks.Tasks` does not compile, but a layer that forks internally is not detected.
+- **`exec_script`** is not checked outside a transaction. Inside one it fails with `sql.Error.Usage`.
+- **PostgreSQL's own read-only rules apply.** They allow writes to temporary tables and effects outside the database (from its documentation, not tested).
 - **Repository below the joining layer.** On PostgreSQL it does not compile, because `tx.pg.Open` never exposes the original `sql.Db`, and `tx.Joining` refuses PostgreSQL at startup. On SQLite a write fails with `sql.Error.Busy` and nothing is written. With `readers` above 0, a read there can miss the open transaction's changes (not tested).
 - **A second database opened on purpose**, with its own pool, is a separate database. Nothing detects it.
 
@@ -140,6 +147,8 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [ ] A failed listener ends as `FAILED` with its code, and the other rows are still delivered.
 - [x] An `AfterCommit` listener that writes, publishes another event and then fails leaves neither the write nor the new publication.
 - [x] Publishing outside a transaction is rejected.
+- [x] A write outside a transaction, or from a task forked inside one, is rejected, whatever `sql` function sends it.
+- [x] On PostgreSQL, a failed query outside a transaction does not cost its connection.
 - [ ] `COMPLETED` rows are kept, or deleted after the configured age. Rows in other statuses are never deleted.
 - [x] The after-commit signal behaves as section 6 says, for `in_tx` and for the dispatcher's own transaction.
 - [ ] A row with an undecodable payload ends as `FAILED` with the bus code.
@@ -154,7 +163,8 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 
 Milestone 1 is done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
 - `in_tx` and the delivery of `AfterCommit` rows both use the joining layer. A listener's writes, its events and the row's status commit together.
-- The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer.
+- The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer. A `main` that only declares `needs { std.Log }` compiles and loses them.
+- Writes outside a transaction are refused, as section 6 says. `Independent` listeners sit above the publisher, in their own chain. `events.Independents` is a provisional name.
 - After every exit (commit, rollback, typed error, database error, failed commit, cancellation, timeout, lost connection) the task has forgotten its transaction.
 
 Differences from the target:
@@ -174,6 +184,9 @@ Differences from the target:
 - A layer uses the `sql.Db` of the place where it is provided. So one layer over `sql.Db` keeps the open transaction of each task, by `std.tasks.job_id()`, and sends every call to it.
 - A listener cannot need the publisher that calls it (`provider_cycle`). Its events are kept as notes of the transaction, and that publisher collects them.
 - `sql.pg` has a public pool, so a layer can own it. `sql.sqlite` does not, which is why SQLite needs `tx.Joining`.
+- `sql` marks each call as a query or a write by the function used, not by the SQL, so `query_as` can send an `INSERT ... RETURNING`. That is why the database, or the text, must decide.
+- On PostgreSQL a batch is one transaction that ends by itself, also after an error. `tx.pg.Open` marks it read-only from inside, so the pool gets a clean connection back. With `BEGIN`, a failed query left the transaction open and the pool discarded the connection.
+- A task cannot be recognised as the child of another: `fork` cannot be intercepted, and a scope's token cannot be stored in a layer.
 - Generic services, `dyn` traits and stored functions with `needs` are rejected. A classic map from type to handlers cannot be written.
 - A deriver sees its target and what the target reaches, not the whole program.
 - `provide` inside a `quote` is not built yet. `events/tx.blood` builds those nodes by hand.

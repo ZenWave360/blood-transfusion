@@ -28,6 +28,18 @@ pub layer Listeners.None: Listeners {
     }
 }
 
+/// The same interface for `Independent` listeners. Apart, so they can sit above the publisher and call functions that publish.
+pub service Independents {
+    fn subscriptions(kind: str, mut into: Vec<Subscription>)
+    fn invoke(listener: str, e: Envelope) fails { Failed }
+}
+pub layer Independents.None: Independents {
+    fn subscriptions(_kind: str, mut _into: Vec<Subscription>) {}
+    fn invoke(listener: str, _e: Envelope) fails { Failed } {
+        fail Failed { listener: listener.clone(), error: "unknown listener" }
+    }
+}
+
 @deriver(derive_event)
 pub trait Event { fn kind(probe: Option<Self>) -> str }
 
@@ -51,7 +63,7 @@ pub fn subscribe(kind: str, want: str, listener: str, phase: Phase, mut into: Ve
 pub trait InTransaction {}
 @deriver(derive_listener, outputs: ["layer {T}.Listener"], uses: [Listeners, Phase, decode, failed, subscribe, EventPublisher.Deferred, EventPublisher, tx.Current.Open, tx.Current, tx.Scope])
 pub trait AfterCommit {}
-@deriver(derive_listener, outputs: ["layer {T}.Listener"], uses: [Listeners, Phase, decode, failed, subscribe, EventPublisher.Deferred, EventPublisher, tx.Current.Open, tx.Current, tx.Scope])
+@deriver(derive_listener, outputs: ["layer {T}.Listener"], uses: [Listeners, Phase, decode, failed, subscribe, EventPublisher.Deferred, EventPublisher, tx.Current.Open, tx.Current, tx.Scope, Independents])
 pub trait Independent {}
 
 @budget(max_steps: 2000000)
@@ -72,7 +84,8 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let kind = std.meta.def_info(s, event_def).path.clone()
     let id = info.path.clone()
     let phase = std.meta.def_info(s, s.trait_def).name.clone()
-    let svc = std.meta.declared_use(s, "events.Listeners")?
+    let independent = phase == "Independent"
+    let svc = std.meta.declared_use(s, if independent { "events.Independents" } else { "events.Listeners" })?
     let phase_def = std.meta.declared_use(s, "events.Phase")?
     let decode_fn = std.meta.declared_use(s, "events.decode")?
     let failed_fn = std.meta.declared_use(s, "events.failed")?
@@ -94,10 +107,11 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let publishes = false
     let extra: Vec<std.meta.Def> = []
     for d in sig.needs {
-        if d.id == s.uses[6].id || d.id == s.uses[8].id { publishes = true } else { extra.push(d) }
+        if independent && d.id == s.uses[8].id { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
+        // An independent listener sits above the publisher, so it gets the real one.
+        if !independent && (d.id == s.uses[6].id || d.id == s.uses[8].id) { publishes = true } else { extra.push(d) }
     }
     if publishes {
-        if phase == "Independent" { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
         let has_scope = false
         for d in extra { if d.id == s.uses[9].id { has_scope = true } }
         if !has_scope { extra.push(s.uses[9]) }

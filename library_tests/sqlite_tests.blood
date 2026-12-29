@@ -44,3 +44,14 @@ test "sqlite: a repository below the joining layer fails and writes nothing" {
         }
     }
 }
+test "sqlite: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("independent listener that calls in_tx")? == expected("independent listener that calls in_tx") } }
+test "sqlite: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("repository with a timeout")? == expected("repository with a timeout") } }
+test "sqlite: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("repository that forks")? == expected("repository that forks") } }
+test "sqlite: query functions that write, outside" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("query functions that write, outside")? == expected("query functions that write, outside") } }
+test "sqlite: query functions that write, with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("query functions that write, with a timeout")? == expected("query functions that write, with a timeout") } }
+test "sqlite: schema at startup" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("schema at startup")? == expected("schema at startup") } }
+test "sqlite: independent listener that writes alone" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("independent listener that writes alone")? == expected("independent listener that writes alone") } }
+test "sqlite: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("batches that write")? == expected("batches that write") } }
+test "sqlite: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("almost the migrations table")? == expected("almost the migrations table") } }
+/// The text check: what it lets through, and the unusual reads it refuses.
+test "sqlite: reads outside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("reads outside a transaction")? == "ran ran ran ran | refused refused refused" } }

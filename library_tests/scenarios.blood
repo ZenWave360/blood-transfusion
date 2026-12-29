@@ -1,7 +1,7 @@
 /// Each scenario returns what it saw. `expected` holds the answer, the same for both databases.
 namespace library_tests
 
-pub bundle Env = { sql.Db, tx.Scope, events.Listeners, events.EventPublisher, events.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
+pub bundle Env = { sql.Db, tx.Scope, events.Listeners, events.Independents, events.EventPublisher, events.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
 
 pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
     match name {
@@ -23,10 +23,20 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "after failed commit" => "${late_order()} ${left()} ${usable()}"
         "after cancellation" => "${cancelled()} ${left()} ${usable()}"
         "after timeout" => "${timed_out()} ${left()} ${usable()} ${Notes.all()}"
+        "independent listener that calls in_tx" => following()?
+        "repository with a timeout" => provide { Audit.Timed } { "${auditing(true)} ${state()?} | ${auditing(false)} ${state()?}" }
+        "repository that forks" => provide { Audit.Forked } { "${auditing(true)} ${state()?} | ${auditing(false)} ${state()?}" }
+        "query functions that write, outside" => writing_queries(false)?
+        "query functions that write, with a timeout" => writing_queries(true)?
+        "batches that write" => batches()?
+        "reads outside a transaction" => odd_reads()
+        "almost the migrations table" => almost()?
+        "schema at startup" => startup()?
+        "independent listener that writes alone" => alone()?
         _ => "no such scenario"
     }
 }
-const USABLE: str = "write=1 noted=no rolled=boom:0 committed=ok:1"
+const USABLE: str = "write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1"
 pub fn expected(name: str) -> str {
     match name {
         "rollback" => "boom orders=0 stock=100 audit=0 publications=0"
@@ -47,6 +57,15 @@ pub fn expected(name: str) -> str {
         "after failed commit" => "sql Error.ForeignKeyViolation left=0 $USABLE"
         "after cancellation" => "stopped same=true left=0 $USABLE"
         "after timeout" => "timeout left=0 $USABLE [inside: stopped noted=no][events.published=1 orders=1 publications=1]"
+        "independent listener that calls in_tx" => "failed=1 orders=1 stock=99 audit=1 publications=5 shipments=1 processed: processed: processed: pending: pending:"
+        "repository with a timeout" => "sql Error.Transaction orders=0 stock=100 audit=0 publications=0 | sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
+        "repository that forks" => "sql Error.Transaction orders=0 stock=100 audit=0 publications=0 | sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
+        "query functions that write, outside" => "insert=sql Error.Transaction update=sql Error.Transaction delete=sql Error.Transaction with=sql Error.Transaction query_as=sql Error.Transaction orders=1 stock=99 audit=1 publications=1"
+        "query functions that write, with a timeout" => "insert=sql Error.Transaction update=sql Error.Transaction delete=sql Error.Transaction with=sql Error.Transaction query_as=sql Error.Transaction orders=1 stock=99 audit=1 publications=1"
+        "batches that write" => "read=ok returning=sql Error.Transaction second=sql Error.Transaction commit=sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
+        "almost the migrations table" => "sql Error.Transaction sql Error.Transaction sql Error.Transaction sql Error.Transaction sql Error.Transaction audit=0 left=0"
+        "schema at startup" => "script=ok migrate=ok in_tx=ok ok delivered=1 processed: pending: pending:"
+        "independent listener that writes alone" => "failed=1 audit=0 [error independent listener library_tests.writes_alone failed: sql.Error.Transaction]"
         _ => "?"
     }
 }
@@ -160,4 +179,99 @@ fn timed_out() -> str needs { sql.Db, tx.Scope, Gate, Notes, std.tasks.Tasks } {
         }
         "ok"
     } catch { std.tasks.Timeout {} => "timeout" }
+}
+
+/// The write goes through a repository, and then the use case fails or not.
+@derive(tx.Transactional)
+fn audited(boom: bool) needs { Audit } fails { sql.Error, Boom } {
+    Audit.record(1)?
+    if boom { fail Boom {} }
+}
+fn auditing(boom: bool) -> str needs { sql.Db, tx.Scope, Audit } { try { audited.in_tx(boom)?; "ok" } catch { Boom {} => "boom", e => "sql $e" } }
+
+/// Order 50 is placed by an independent listener, with all its own listeners. Order 60 fails and leaves nothing.
+fn following() -> str needs { Env } fails { sql.Error } {
+    for tag in ["follow", "fail"] { try { tagged.in_tx(tag)? } catch { _ => () } }
+    let bad = events.deliver_detached()
+    let _ = events.deliver_pending()?
+    "failed=$bad ${state()?} shipments=${n("SELECT count(*) FROM shipments")?}${statuses()?}"
+}
+
+/// Writes hidden in functions meant for reading. Order 1 is there first, so each of them has a row to change.
+fn writing_queries(inside: bool) -> str needs { Env } fails { sql.Error } {
+    let _ = placing(1, 1, false)
+    let out = ""
+    for w in [
+        ("insert", "INSERT INTO audit(id) VALUES(5) RETURNING id"),
+        ("update", "UPDATE stock SET qty = qty - 1 RETURNING qty"),
+        ("delete", "DELETE FROM audit WHERE id = 1 RETURNING id"),
+        ("with", "WITH x AS (SELECT 6 AS id) INSERT INTO audit(id) SELECT id FROM x RETURNING id"),
+    ] {
+        out.push("${w.0}=${if inside { asking(w.1) } else { ask_now(w.1) }} ")
+    }
+    let last = try { let _ = sql"INSERT INTO audit(id) VALUES(7) RETURNING id".query_as<Id>()?; "wrote" } catch { e => "sql $e" }
+    "${out}query_as=$last ${state()?}"
+}
+@derive(sql.Row)
+priv struct Id { id: i64 }
+pub fn ask_now(q: str) -> str needs { sql.Db } { try { let _ = n(q)?; "wrote" } catch { e => "sql $e" } }
+/// The use case fails after the write, so nothing may stay.
+@derive(tx.Transactional)
+fn asked(q: str) needs { Ask } fails { sql.Error, Boom } { let _ = Ask.ask(q)?; fail Boom {} }
+fn asking(q: str) -> str needs { sql.Db, tx.Scope, std.tasks.Tasks } {
+    provide { Ask.Timed } { try { asked.in_tx(q)?; "ok" } catch { Boom {} => "boom", e => "sql $e" } }
+}
+
+/// The schema is created through the joining layer, and then the library writes its own rows.
+fn startup() -> str needs { Env } fails { sql.Error } {
+    let script = try { sql.exec_script("CREATE TABLE by_script(id BIGINT)")?; "ok" } catch { e => "sql $e" }
+    let direct = try { let _ = sql.migrate([sql.Migration { version: 1, name: "one", up: "CREATE TABLE by_migrate(id BIGINT)" }])?; "ok" } catch { e => "sql $e" }
+    let joined = try { migrated.in_tx()?; "ok" } catch { e => "sql $e" }
+    let r = placing(1, 1, false)
+    "script=$script migrate=$direct in_tx=$joined $r delivered=${events.deliver_pending()?}${statuses()?}"
+}
+@derive(tx.Transactional)
+fn migrated() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([sql.Migration { version: 1, name: "one", up: "CREATE TABLE by_migrate(id BIGINT)" }, sql.Migration { version: 2, name: "two", up: "CREATE TABLE by_migrate_too(id BIGINT)" }])?
+}
+
+fn alone() -> str needs { Env } fails { sql.Error } {
+    try { tagged.in_tx("alone")? } catch { _ => () }
+    let bad = events.deliver_detached()
+    "failed=$bad audit=${n("SELECT count(*) FROM audit")?} ${Notes.all().replace("[events.published=1 orders=0 publications=1]", "")}"
+}
+
+fn batched(qs: [str]) -> str needs { sql.Db } {
+    let ops: Vec<sql.BatchOp> = []
+    for q in qs { ops.push(sql.BatchOp { kind: .Query, sql: q.clone(), params: [] }) }
+    try { let _ = sql.Db.run_batch(.Auto, ops)?; "ok" } catch { e => "sql $e" }
+}
+fn batches() -> str needs { sql.Db } fails { sql.Error } {
+    let w = "INSERT INTO audit(id) VALUES(5) RETURNING id"
+    let s = "SELECT 1"
+    "read=${batched([s.clone(), s.clone()])} returning=${batched([w.clone()])} second=${batched([s, w.clone()])} commit=${batched(["COMMIT", w])} ${state()?}"
+}
+
+/// Only the exact statement of `sql.migrate` may run outside a transaction.
+fn almost() -> str needs { sql.Db } fails { sql.Error } {
+    let ty = if sql.Db.dialect() is .Sqlite { "INTEGER" } else { "BIGINT" }
+    let real = "CREATE TABLE IF NOT EXISTS schema_migrations (version $ty PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"
+    let out = ""
+    for q in [
+        "CREATE TABLE IF NOT EXISTS schema_migrations AS SELECT 1 AS version",
+        "CREATE TABLE IF NOT EXISTS schema_migrations_too (version $ty PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)",
+        "$real; INSERT INTO audit(id) VALUES(1)",
+        " $real",
+        "INSERT INTO audit(id) VALUES(1)",
+    ] { out.push(try { let _ = sql.Db.run(.Auto, .Exec, q, [], 0)?; "ran " } catch { e => "sql $e " }) }
+    let tables = if sql.Db.dialect() is .Sqlite { "SELECT count(*) FROM sqlite_master WHERE name LIKE 'schema_migrations%'" } else { "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'schema_migrations%'" }
+    "${out}audit=${n("SELECT count(*) FROM audit")?} left=${n(tables)?}"
+}
+
+fn odd_reads() -> str needs { sql.Db } {
+    let out = ""
+    for q in ["SELECT 1", "/* INSERT */ select 'DELETE' -- UPDATE", "WITH x AS (SELECT 'INTO' AS updated) SELECT updated FROM x", "VALUES (1)", "", "EXPLAIN SELECT 1", "PRAGMA user_version", "SELECT 1 INTO x"] {
+        out.push(if q == "" { "| " } else { try { let _ = sql.Db.run(.Auto, .Query, q, [], 0)?; "ran " } catch { sql.Error.Transaction => "refused ", e => "$e " } })
+    }
+    out.trim().clone()
 }
