@@ -1,7 +1,7 @@
 /// Each scenario returns what it saw. `expected` holds the answer, the same for both databases.
 namespace library_tests
 
-pub bundle Env = { sql.Db, tx.Manager, events.internal.Inbox, events.internal.Listeners, events.internal.Independents, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
+pub bundle Env = { sql.Db, tx.Manager, events.internal.Inbox, events.internal.Listeners, events.internal.Independents, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.sys.Clock, std.tasks.Tasks }
 
 pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
     match name {
@@ -50,6 +50,8 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "unknown listener" => strangers()?
         "no polling" => no_polling()?
         "full inbox" => full_inbox()?
+        "retries" => retrying(3)?
+        "abandoned" => retrying(99)?
         _ => "no such scenario"
     }
 }
@@ -99,6 +101,8 @@ pub fn expected(name: str) -> str {
         "unknown listener" => "FAILED:events.UndecodablePayload PUBLISHED: COMPLETED: reported=1 attempts=0"
         "no polling" => "signalled=COMPLETED: by_hand=PUBLISHED: restarted=2"
         "full inbox" => "fits=1000 missed=true delivered=2"
+        "retries" => "COMPLETED:library_tests.Boom attempts=3 tries=3 audit=1 logged=0 again=3"
+        "abandoned" => "ABANDONED:library_tests.Boom attempts=4 tries=4 audit=0 logged=1 again=4"
         _ => "?"
     }
 }
@@ -441,7 +445,7 @@ fn lost_claim() -> str needs { Env } fails { sql.Error } {
     let Option.Some(new) = claimed(id)? else { return "no second claim" }
     let late = attempting(old)
     let kept = n("SELECT count(*) FROM shipments")?
-    let failure = events.internal.record_failure.in_tx(old, "late")?
+    let failure = events.internal.record_failure.in_tx(old, "late", .None)?
     "late=$late shipments=$kept failure=$failure new=${attempting(new)} shipments=${n("SELECT count(*) FROM shipments")?}${statuses_of(1)?}"
 }
 fn attempting(c: events.internal.Claim) -> str needs { Env } {
@@ -501,4 +505,20 @@ fn full_inbox() -> str needs { Env } fails { sql.Error } {
         until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 2)
     }?
     "fits=${fits.len()} missed=$missed delivered=${n("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")?}"
+}
+
+// Retries.
+
+const FAST: events.DeliveryOptions = .{ max_attempts: 4, first_retry: std.time.millis(20), max_retry: std.time.millis(60) }
+/// Runs until the publication ends, and then once more: what ended is not tried again.
+fn retrying(good_at: u64) -> str needs { Env } fails { sql.Error } {
+    let ended = "SELECT count(*) FROM event_publication WHERE status IN ('COMPLETED', 'ABANDONED')"
+    events.with_delivery(FAST) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        try { shaky.in_tx(good_at)? } catch { _ => () }
+        until(ended, 1)
+    } }?
+    let seen = "${status("library_tests.shake")?} attempts=${n("SELECT completion_attempts FROM event_publication")?} tries=${tries()} audit=${n("SELECT count(*) FROM audit")?}"
+    let logged = if Notes.all().contains("[error listener library_tests.shake was abandoned after 4 attempts: library_tests.Boom") { "1" } else { "0" }
+    events.with_delivery(FAST) { _worker => std.tasks.sleep(std.time.millis(200)) ?? () }?
+    "$seen logged=$logged again=${tries()}"
 }

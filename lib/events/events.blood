@@ -81,12 +81,17 @@ pub trait Independent {}
 /// Everything else the library needs between the database and the modules. The modules go after it.
 pub bundle Live = { tx.CommitSignal.None, internal.Inbox.Memory, internal.Committed, internal.Detached.Memory, internal.Listeners.None, internal.Independents.None, internal.Transactional }
 /// What a function that calls `with_delivery` needs.
-pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Inbox, internal.Bus, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.tasks.Tasks }
+pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Inbox, internal.Bus, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.sys.Clock, std.tasks.Tasks }
 
 /// How `with_delivery` works. The defaults are meant to be safe, not fast.
 pub struct DeliveryOptions {
     /// How long one attempt may take. After it, another attempt may start, and this one can no longer complete.
     pub lease: std.time.Duration = std.time.seconds(300),
+    /// After this many attempts a publication becomes ABANDONED, which is logged as an error.
+    pub max_attempts: u64 = 10,
+    /// The wait before the second attempt. It doubles each time, up to `max_retry`.
+    pub first_retry: std.time.Duration = std.time.seconds(10),
+    pub max_retry: std.time.Duration = std.time.seconds(3600),
 }
 
 /// Runs `body` while a worker delivers events to the `AfterCommit` and `Independent` listeners.

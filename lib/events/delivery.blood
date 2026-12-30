@@ -134,20 +134,29 @@ pub fn known() -> Vec<str> needs { Listeners } {
     out
 }
 
-/// Claims one publication, runs its listener and records how it ended.
-priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
-    let c = match claim.in_tx(id, options.lease)? { .Some(c) => c, .None => return }
+/// Claims one publication, runs its listener and records how it ended. Returns when to try again, if it failed.
+priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+    let c = match claim.in_tx(id, options.lease)? { .Some(c) => c, .None => return .None }
     let error = try { attempt.in_tx(c)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
-    if error == "" { return }
+    if error == "" { return .None }
     // The listener did not fail by itself. A `defer` is not cancelled, so the publication does not wait for its lease.
-    if cancelled() { defer { let _ = (try record_failure.in_tx(c, "events.Cancelled")).ok() }; return }
-    if !record_failure.in_tx(c, error)? { std.Log.warn("listener ${c.subscriber_id} ran longer than its lease: its work was undone, and the event goes to another attempt") }
+    if cancelled() { defer { let _ = (try record_failure.in_tx(c, "events.Cancelled", .Some(std.time.millis(0)))).ok() }; return .None }
+    let retry = retry_after(c.completion_attempts, options)
+    if !record_failure.in_tx(c, error, retry)? {
+        std.Log.warn("listener ${c.subscriber_id} ran longer than its lease: its work was undone, and the event goes to another attempt")
+        return .None
+    }
+    if retry is .None { log_abandoned(Abandoned { id: c.id.clone(), subscriber_id: c.subscriber_id.clone(), completion_attempts: c.completion_attempts, last_error: .Some(error) }) }
+    retry
+}
+priv fn log_abandoned(a: Abandoned) needs { std.Log } {
+    std.Log.error("listener ${a.subscriber_id} was abandoned after ${a.completion_attempts} attempts: ${a.last_error ?? "unknown"} (publication ${a.id})")
 }
 
 /// Delivers the waiting publications of this moment and returns how many there were. For tests.
 pub fn deliver_pending() -> u64 needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let ids = waiting(known(), 1000)?
-    for id in ids { deliver(id, .{}, { => false })? }
+    for id in ids { let _ = deliver(id, .{}, { => false })? }
     ids.len()
 }
 
@@ -173,6 +182,10 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
 /// How many rows one search brings.
 priv const BATCH: i64 = 100
 priv const AFTER_AN_ERROR: std.time.Duration = std.time.seconds(1)
+/// Between two looks at retries that are due but that another instance is handling.
+priv const PAUSE_MS: i64 = 100
+priv const IDLE: std.time.Duration = std.time.seconds(3600)
+priv fn after(d: std.time.Duration) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + std.num.max<i64>(d.ns, 0).to_u64() }
 
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
 pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {
@@ -181,20 +194,30 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
     let last = ""
     let todo: Vec<str> = []
     let at: u64 = 0
-    // The table is only searched at the start, after a full inbox and after a database error. Otherwise each commit brings its ids.
+    // The table is only searched for new rows at the start, after a full inbox and after a database error.
+    // Otherwise each commit brings its ids.
     let search = true
+    // When to look for retries, on the monotonic clock.
+    let look_at: u64 = 0
     while !stop.load(.Acquire) && !cancelled.is_cancelled() {
         let _ = deliver_detached()
         let idle = false
         let problem = try {
             if at < todo.len() {
                 at += 1
-                deliver(todo[at - 1], options, { => cancelled.is_cancelled() })?
+                if deliver(todo[at - 1], options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
             } else {
                 let (ids, missed) = Inbox.take()
                 if missed { search = true }
                 at = 0
                 todo = ids
+                if std.sys.Clock.now() >= look_at {
+                    let r = recover.in_tx(mine, options, BATCH)?
+                    for a in r.abandoned { log_abandoned(a) }
+                    for id in r.ids { todo.push(id.clone()) }
+                    let next = if r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(next_due(mine)? ?? IDLE.ns / 1000000, PAUSE_MS) }
+                    look_at = after(std.time.millis(std.num.min<i64>(next, IDLE.ns / 1000000)))
+                }
                 if todo.len() == 0 && search {
                     report_unknown(mine, mut reported)?
                     todo = waiting(mine, BATCH)?
@@ -209,7 +232,10 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
             if problem != last && !cancelled.is_cancelled() { std.Log.error("events are not being delivered: $problem") }
             search = true
             Inbox.wait(AFTER_AN_ERROR)
-        } else if idle { Inbox.wait(std.time.seconds(3600)) }
+        } else if idle {
+            let now = std.sys.Clock.now()
+            Inbox.wait(std.time.nanos(if look_at > now { look_at - now } else { 0 }))
+        }
         if problem != "" || idle { last = problem }
     }
     // Their queue is in memory: what stays in it is lost, so it must not be silent.

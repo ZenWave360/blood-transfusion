@@ -202,3 +202,7 @@ test "pg: unknown listener" { provide { std.sys.Host, std.tasks.PoolTasks } { as
 test "pg: no polling" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("no polling", "transfusion_test_no_polling", "")? == expected("no polling") } }
 @tag("postgres")
 test "pg: full inbox" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("full inbox", "transfusion_test_full_inbox", "")? == expected("full inbox") } }
+@tag("postgres")
+test "pg: retries" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retries", "transfusion_test_retries", "")? == expected("retries") } }
+@tag("postgres")
+test "pg: abandoned" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("abandoned", "transfusion_test_abandoned", "")? == expected("abandoned") } }

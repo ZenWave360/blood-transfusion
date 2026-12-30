@@ -40,10 +40,51 @@ pub fn claim(id: str, lease: std.time.Duration) -> Option<Claim> needs { sql.Db 
 pub fn complete(c: Claim) -> bool needs { sql.Db } fails { sql.Error } {
     sql"UPDATE event_publication SET status = 'COMPLETED', completion_date = ${now()}, lease_until = NULL, attempt_token = NULL WHERE id = ${c.id} AND status = 'PROCESSING' AND attempt_token = ${c.attempt_token}".exec()? == 1
 }
-/// False when the claim was lost.
+/// The attempt failed. The next one is due after `retry`, or there is none. False when the claim was lost.
 @derive(tx.Transactional)
-pub fn record_failure(c: Claim, error: str) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = $error, lease_until = NULL, attempt_token = NULL WHERE id = ${c.id} AND status = 'PROCESSING' AND attempt_token = ${c.attempt_token}".exec()? == 1
+pub fn record_failure(c: Claim, error: str, retry: Option<std.time.Duration>) -> bool needs { sql.Db } fails { sql.Error } {
+    end_attempt(c.id, c.attempt_token, error, retry)?
+}
+priv fn end_attempt(id: str, token: str, error: str, retry: Option<std.time.Duration>) -> bool needs { sql.Db } fails { sql.Error } {
+    let next = match retry { .Some(d) => from_now(d), .None => sql.frag("NULL") }
+    let status = if retry is .Some(_) { "FAILED" } else { "ABANDONED" }
+    sql"UPDATE event_publication SET status = $status, last_failure_date = ${now()}, last_error = $error, next_attempt_at = $next, lease_until = NULL, attempt_token = NULL WHERE id = $id AND status = 'PROCESSING' AND attempt_token = $token".exec()? == 1
+}
+/// How long to wait after that many attempts, or nothing when there are no more.
+pub fn retry_after(attempts: i64, options: events.DeliveryOptions) -> Option<std.time.Duration> {
+    if attempts >= options.max_attempts.to_i64() { return .None }
+    let wait = std.num.min<i64>(options.first_retry.ns, options.max_retry.ns)
+    for _ in 1..attempts {
+        if wait >= options.max_retry.ns / 2 { return .Some(options.max_retry) }
+        wait = wait * 2
+    }
+    .Some(std.time.Duration { ns: wait })
+}
+
+/// A publication given up.
+@derive(sql.Row)
+pub struct Abandoned { pub id: str, pub subscriber_id: str, pub completion_attempts: i64, pub last_error: Option<str> }
+/// What one look at the unfinished publications did.
+pub struct Recovered { pub ids: Vec<str>, pub abandoned: Vec<Abandoned> }
+
+/// Schedules the failed publications whose time has come, and gives up on those that used all their attempts.
+@derive(tx.Transactional)
+pub fn recover(known: [str], options: events.DeliveryOptions, limit: i64) -> Recovered needs { sql.Db } fails { sql.Error } {
+    if known.len() == 0 { return Recovered { ids: [], abandoned: [] } }
+    let ours = sql"subscriber_id IN ${sql.list(known)}"
+    // Only when the maximum was lowered. Otherwise the last failure already gave up.
+    let abandoned = sql"UPDATE event_publication SET status = 'ABANDONED', next_attempt_at = NULL WHERE status = 'FAILED' AND completion_attempts >= ${options.max_attempts.to_i64()} AND $ours RETURNING id, subscriber_id, completion_attempts, last_error".returning_all<Abandoned>()?
+    let ids = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND next_attempt_at <= ${now()} AND $ours ORDER BY next_attempt_at LIMIT $limit ${skip_locked()}")?
+    if ids.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'RESUBMITTED', last_resubmission_date = ${now()}, next_attempt_at = NULL WHERE id IN ${sql.list(ids)}".exec()? }
+    Recovered { ids, abandoned }
+}
+/// Another application instance may be looking at the same time. SQLite has one writer.
+priv fn skip_locked() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("") } else { sql.frag("FOR UPDATE SKIP LOCKED") } }
+/// Milliseconds until the next retry, if any is planned.
+pub fn next_due(known: [str]) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    if known.len() == 0 { return .None }
+    let first = if on_sqlite() { sql"min(next_attempt_at) - ${now()}" } else { sql"ceil(extract(epoch FROM min(next_attempt_at) - ${now()}) * 1000)::bigint" }
+    sql"SELECT $first FROM event_publication WHERE status = 'FAILED' AND subscriber_id IN ${sql.list(known)}".scalar<Option<i64>>()?
 }
 
 @derive(sql.Row)
