@@ -188,8 +188,30 @@ pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.Publisher } fails { s
 @derive(tx.Transactional)
 pub fn shipped() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(OrderShipped { id: 1 })? }
 
+/// Its listener writes before it fails, with an error of its own or with one of the database.
+@derive(std.Json, events.Event)
+pub struct HalfDone { pub in_sql: bool }
+@derive(events.InTransaction)
+pub fn write_and_fail(e: HalfDone) needs { sql.Db } fails { sql.Error, Boom } {
+    let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()?
+    if e.in_sql { let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()? }
+    fail Boom {}
+}
+@derive(events.AfterCommit)
+pub fn after_half_done(_e: HalfDone) {}
+@derive(tx.Transactional)
+fn half_done(in_sql: bool) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(HalfDone { in_sql })? }
+/// Catches the failure and goes on. With `nested`, it publishes inside another `in_tx`.
+@derive(tx.Transactional)
+pub fn going_on(nested: bool, in_sql: bool) -> str needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    let caught = try { if nested { half_done.in_tx(in_sql)? } else { half_done(in_sql)? }; "nothing" } catch { events.ListenerFailed { error, .. } => error, e => fail e }
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
+    caught
+}
+
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
-pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener, number_in_tx.Listener, number_alone.Listener, ask.Listener, book_answer.Listener, tag_answer.Listener, ask_again.Listener, alone_with_it.Listener, stream.Listener }
+pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener, number_in_tx.Listener, number_alone.Listener, ask.Listener, book_answer.Listener, tag_answer.Listener, ask_again.Listener, alone_with_it.Listener, stream.Listener, write_and_fail.Listener, after_half_done.Listener }
 /// The library's tests run the worker's steps by hand, so they publish without `with_delivery`.
 pub layer Publishing: events.Publisher needs { events.internal.Bus, events.internal.UpperListeners } {
     fn publish_envelope(e: events.internal.Envelope) fails { events.ListenerFailed, sql.Error } { events.internal.Bus.publish_envelope(e, events.internal.upper_listeners())? }

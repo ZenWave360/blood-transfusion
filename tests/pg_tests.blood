@@ -261,6 +261,8 @@ test "pg: a retry while new events never end" { provide { std.sys.Host, std.task
 test "pg: a publication without a mandatory value" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a publication without a mandatory value", "transfusion_test_mandatory", "")? == expected("a publication without a mandatory value") } }
 @tag("postgres")
 test "pg: a nested rollback that fails, two levels down" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a nested rollback that fails, two levels down", "transfusion_test_two_levels_down", "")? == expected("a nested rollback that fails, two levels down") } }
+@tag("postgres")
+test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
 /// The server commits, and its answer to COMMIT gets lost with the connection.
 layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
