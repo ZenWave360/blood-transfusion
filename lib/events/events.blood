@@ -64,7 +64,8 @@ CREATE TABLE event_publication(
     completion_attempts INTEGER NOT NULL, publication_date INTEGER NOT NULL, processing_started_at INTEGER, completion_date INTEGER,
     last_failure_date INTEGER, last_resubmission_date INTEGER, next_attempt_at INTEGER, lease_until INTEGER, attempt_token TEXT, last_error TEXT,
     UNIQUE (event_id, subscriber_id));
-CREATE INDEX event_publication_open ON event_publication(status, publication_date) WHERE status <> 'COMPLETED'
+CREATE INDEX event_publication_open ON event_publication(status, publication_date) WHERE status <> 'COMPLETED';
+CREATE INDEX event_publication_completed ON event_publication(completion_date) WHERE status = 'COMPLETED'
 """
 pub const SCHEMA_PG: str = """
 CREATE TABLE event_publication(
@@ -73,7 +74,8 @@ CREATE TABLE event_publication(
     completion_attempts BIGINT NOT NULL, publication_date TIMESTAMPTZ NOT NULL, processing_started_at TIMESTAMPTZ, completion_date TIMESTAMPTZ,
     last_failure_date TIMESTAMPTZ, last_resubmission_date TIMESTAMPTZ, next_attempt_at TIMESTAMPTZ, lease_until TIMESTAMPTZ, attempt_token UUID, last_error TEXT,
     UNIQUE (event_id, subscriber_id));
-CREATE INDEX event_publication_open ON event_publication(status, publication_date) WHERE status <> 'COMPLETED'
+CREATE INDEX event_publication_open ON event_publication(status, publication_date) WHERE status <> 'COMPLETED';
+CREATE INDEX event_publication_completed ON event_publication(completion_date) WHERE status = 'COMPLETED'
 """
 
 @deriver(internal.derive_event)
@@ -109,6 +111,8 @@ pub struct DeliveryOptions {
     pub recover_every: std.time.Duration = std.time.seconds(60),
     /// A publication that nobody has attempted for this long is scheduled again. This does not count as an attempt.
     pub stale_after: std.time.Duration = std.time.seconds(300),
+    /// Deletes COMPLETED publications of this age. `.None` keeps them. Publications in other states are never deleted.
+    pub delete_completed_after: Option<std.time.Duration> = .None,
 }
 
 /// Runs `body` while a worker delivers events to the `AfterCommit` and `Independent` listeners.

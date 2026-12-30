@@ -90,6 +90,13 @@ pub fn recover(known: [str], options: events.DeliveryOptions, limit: i64) -> Rec
     if ids.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'RESUBMITTED', last_resubmission_date = ${now()}, next_attempt_at = NULL WHERE id IN ${sql.list(ids)}".exec()? }
     Recovered { ids, abandoned }
 }
+/// Deletes the oldest completed publications, whatever their listener. True when there may be more.
+@derive(tx.Transactional)
+pub fn delete_completed(age: std.time.Duration, limit: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let old = found(sql"SELECT id AS found FROM event_publication WHERE status = 'COMPLETED' AND completion_date <= ${ago(age)} ORDER BY completion_date LIMIT $limit ${skip_locked()}")?
+    if old.len() > 0 { let _ = sql"DELETE FROM event_publication WHERE status = 'COMPLETED' AND id IN ${sql.list(old)}".exec()? }
+    old.len().to_i64() == limit
+}
 /// Another application instance may be looking at the same time. SQLite has one writer.
 priv fn skip_locked() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("") } else { sql.frag("FOR UPDATE SKIP LOCKED") } }
 /// Milliseconds until the next retry is due or the next lease ends, if there is any.

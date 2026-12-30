@@ -237,9 +237,10 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
                     let r = recover.in_tx(mine, options, BATCH)?
                     for a in r.abandoned { log_abandoned(a) }
                     for id in r.ids { todo.push(id.clone()) }
+                    let more = match options.delete_completed_after { .Some(age) => delete_completed.in_tx(age, BATCH)?, .None => false }
                     report_unknown(mine, mut reported)?
                     let every = options.recover_every.ns / 1000000
-                    let next = if r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(std.num.min<i64>(next_due(mine)? ?? every, every), PAUSE_MS) }
+                    let next = if more || r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(std.num.min<i64>(next_due(mine)? ?? every, every), PAUSE_MS) }
                     look_at = after(std.time.millis(next))
                 }
                 idle = todo.len() == 0

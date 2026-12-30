@@ -83,3 +83,4 @@ test "the wait between attempts doubles up to a limit, and ends" {
 test "sqlite: recovery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("recovery")? == expected("recovery") } }
 test "sqlite: without a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("without a transaction")? == expected("without a transaction") } }
 test "sqlite: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("delivery data")? == expected("delivery data") } }
+test "sqlite: retention" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("retention")? == expected("retention") } }
