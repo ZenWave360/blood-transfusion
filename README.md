@@ -1,17 +1,12 @@
 # Transfusion
 
-Transactions and durable events for modular monoliths in [Blood](https://github.com/anomalyco/blood), on SQLite and PostgreSQL.
+Transactions and a durable event bus for modular monoliths in [Blood](https://github.com/anomalyco/blood), on SQLite and PostgreSQL. Inspired by the [Spring Modulith event publication registry](https://docs.spring.io/spring-modulith/reference/events.html).
 
-> **This is v0.1, and Blood itself is pre-alpha.** It is checked with Blood 0.0.25 only. A new version of Blood can break it, and the API can change. Do not trust it with data that you cannot lose. "Transfusion" is a working name.
+> **This is v0.1, and Blood itself is pre-alpha.** It is checked with Blood 0.0.25 only. A new version of Blood can break it, and the API can change. Do not trust it with data that you cannot lose.
 
 ## The problem
 
-In a modular monolith, modules must react to each other without knowing each other. When an order is placed, the stock must go down, and a confirmation must be sent:
-
-- The stock must change **with** the order: both are stored, or neither.
-- The confirmation must go out only **after** the order is stored, and it must not get lost if the process dies in between.
-
-With Transfusion, `orders` publishes an event and does not know who listens. Each listener chooses how it runs. The events that must not get lost are stored in the same transaction as the order.
+Modules in a modular monolith need to communicate without depending on each other. Transfusion lets them exchange events through a transactional event bus. Listeners can run in the same transaction or after it commits. Events for after-commit listeners are stored with the data, so they can be delivered after a restart.
 
 ## A short example
 
@@ -53,8 +48,8 @@ Package {
     entry: "shop.main"
     toolchain: "0.0.25"
     deps: [
-        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/tx" }, caps: [.Clock] }
-        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/events" }, caps: [.Clock, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
@@ -112,9 +107,16 @@ pub fn main() fails { sql.Error, events.ListenerFailed } {
 }
 ```
 
-It prints `order 1 confirmed`. The next run prints `order 2 confirmed`.
+Normally it prints `order 1 confirmed`, then `order 2 confirmed` on the next run. Delivery is asynchronous. On a busy machine, a confirmation can appear in a later run.
 
 ### PostgreSQL
+
+Create a database first and set its connection URL. For example, with PostgreSQL running locally and a `postgres` user with password `postgres`:
+
+```sh
+createdb -h 127.0.0.1 -U postgres shop
+export DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/shop'
+```
 
 `package.blood`:
 
@@ -124,9 +126,9 @@ Package {
     entry: "shop.main"
     toolchain: "0.0.25"
     deps: [
-        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/tx" }, caps: [.Clock] }
-        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
-        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/events" }, caps: [.Clock, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
     grants: [
@@ -154,22 +156,24 @@ pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed } {
 
 ### Notes
 
-- **Use the same `rev` for all the packages of this library.** There is no release yet, so it is a commit.
+- **Use the same `rev` for all the packages of this library.** It is the tag of a release, or the full hash of a commit.
 - **`sql.migrate` creates the tables on the first start, and does nothing on the next ones.** The table of the library is one more migration of your application: choose its number, and do not change it later. It allows one migrating process at a time. If several instances start together on an empty database, one can fail and must be started again.
 - **`with_delivery` delivers events while its block runs.** An application that publishes and forgets it does not compile. For tests, and for processes that only publish, use `events.Publisher.WithoutDelivery` instead.
 - **Provide a real `std.Log`.** The failures of `Independent` listeners only go there. A `main` that just declares `needs { std.Log }` compiles, and loses them.
-- **Run `check_listeners.sh` in your CI.** Copy it into your project. It fails when a listener is in no bundle that your program provides.
+- **Run `check_listeners.sh` in your CI.** Copy it from the root of this repository into your project. Run `sh check_listeners.sh shop.main` with your entry point. It finds listeners that your program does not provide, but cannot prove that a listener will run.
 
 ## Listeners
 
-The derive on the function chooses the mode. `needs` and `fails` of the function are its real dependencies and errors, and the compiler checks them.
+The listener's derive determines when it runs. The compiler checks the dependencies and errors declared in its `needs` and `fails`.
 
 | Derive | Runs | If it fails |
 |---|---|---|
-| `events.InTransaction` | in the publisher's transaction, and the publisher waits | the error reaches the publisher and rolls everything back |
+| `events.InTransaction` | in the publisher's transaction, and the publisher waits | the error reaches the publisher |
 | `events.AfterCommit` | after the commit, in a transaction of its own | it is tried again |
 | `events.AfterCommitWithoutTx` | the same, with no transaction open, for slow external calls | it is tried again |
 | `events.Independent` | as soon as it can, also if the publisher rolls back | it is logged and lost |
+
+If an `InTransaction` error leaves the transactional function, everything rolls back. If the function catches the error, the transaction continues and the listener's earlier writes stay. To undo only those writes, publish inside a nested `in_tx` and catch its error. On PostgreSQL, a failed SQL statement blocks the transaction until it rolls back to a savepoint.
 
 **Retries.** A failed listener waits 10 s, 20 s, 40 s and so on, up to 10 attempts. Then its publication becomes `ABANDONED` and is logged as an error. `events.abandoned()` lists those, and `events.retry_abandoned.in_tx(id)?` tries one again. The first argument of `with_delivery` changes the times:
 
@@ -177,12 +181,13 @@ The derive on the function chooses the mode. `needs` and `fails` of the function
 events.with_delivery(.{ max_attempts: 5, delete_completed_after: .Some(std.time.seconds(604800)) }) { worker => ... }?
 ```
 
-**External calls.** A listener can run twice, for example when the process dies after the call. `events.Delivery` gives it an id that is the same in every attempt, to use as an idempotency key:
+**External calls.** A listener can run twice, for example when the process dies after the call. `events.Delivery.event_id()` is the same in every attempt and for every listener of the event. If several listeners call the same external service, combine it with the operation name to form an idempotency key:
 
 ```blood
 @derive(events.AfterCommitWithoutTx)
 pub fn charge(e: orders.OrderPlaced) needs { Payments, events.Delivery } fails { PaymentError } {
-    Payments.charge(e.id, key: events.Delivery.event_id())?
+    let event_id = events.Delivery.event_id()
+    Payments.charge(e.id, "charge:${event_id}")?
 }
 ```
 
@@ -190,10 +195,10 @@ To write or to publish the result, that listener calls an `in_tx` function.
 
 ## Transactions
 
-`@derive(tx.Transactional)` writes `<name>.in_tx`. A success commits, and any typed error rolls back. Repositories and listeners join the open transaction, with nothing to pass around.
+`@derive(tx.Transactional)` writes `<name>.in_tx`. If the function succeeds, the transaction commits. A typed error that leaves the function rolls it back. Repositories and listeners join the open transaction, with nothing to pass around.
 
 - **One `in_tx` inside another is a savepoint.** If you catch its error, only its own work is undone.
-- **Every write needs `in_tx`.** Outside it you can only read. A write there fails with `sql.Error.Transaction` and stores nothing.
+- **Ordinary SQL writes need `in_tx`.** Outside it, they fail with `sql.Error.Transaction`. For schema operations, `sql.exec_script` and `sql.migrate` can write outside `in_tx`.
 - **`@derive(tx.ReadOnly)`** gives several reads the same snapshot, and refuses to write or publish.
 
 ## Guarantees
@@ -202,31 +207,33 @@ They are tested on SQLite and on PostgreSQL. [The specification](docs/spec.md) h
 
 - An event is stored with the data of its transaction, or not at all.
 - A listener after the commit never runs for a transaction that rolled back.
-- A stored event is not lost, also after a crash: it is delivered at least once, or it ends as `ABANDONED`, where you can see it and retry it. `crash_tests` kills real processes to check it.
+- With a running delivery worker and an available database, a stored publication is delivered at least once or ends as `ABANDONED`, where you can see it and retry it. If no running application knows its listener and event type, it stays stored. A delivery worker reports it at warning level. `crash_tests` kills real processes to check recovery.
 - The writes of an `AfterCommit` listener, the events it publishes and its `COMPLETED` status are committed together, so they happen once.
 - With several processes on one PostgreSQL database, two of them do not complete the same publication.
-- A listener that always fails, or that always kills the process, is abandoned after the maximum of attempts. It does not stop the others.
+- A publication is abandoned after the maximum number of failed attempts, including attempts interrupted by a process crash. It does not stop other publications.
 - New events and retries take turns, so neither starves the other.
-- With no failures, nothing polls the table for committed events.
+- Normal delivery uses in-memory notifications after the commit. A recovery scan also runs every 60 seconds by default to find missed or stale publications. It can run sooner when a retry or lease is due, or later if the worker is busy.
 
 ## Known limits
 
 - **At least once, not exactly once.** An external effect can happen twice. Use the idempotency key.
 - **A lost connection during `COMMIT` leaves the result unknown.** `in_tx` fails with `sql.Error.Connection`, but the transaction can be committed. Use a unique key chosen by the caller, or check before you repeat it.
 - **One worker per process.** A slow listener delays the others of that process.
-- **A lease is not renewed.** A listener that takes longer than `lease`, 5 minutes by default, does not complete. Set `lease` above your slowest listener.
+- **A lease is not renewed.** The default `lease` is 5 minutes. Set it above your slowest listener. If a listener takes longer, another process can recover the row and the listener can lose its claim. If the claim is still valid, the listener can complete.
+
+  When a claim is lost, an `AfterCommit` listener's transaction is undone. The publication is retried unless it has reached the attempt limit. An `AfterCommitWithoutTx` listener's external effects cannot be undone.
 - **Order is not guaranteed.**
-- **A listener deployed later does not receive earlier events.**
+- **A new listener does not receive events published before it was added.**
 - **The names of the listener and of the event type are stored.** If you rename one, its unfinished rows stay untouched and are reported in the log.
-- **A forgotten listener compiles.** `check_listeners.sh` finds the ones that no program provides. It does not prove that the others run.
+- **The application compiles even if you forget to provide a listener.** `check_listeners.sh` finds listeners that no program provides. It does not prove that the others run.
 - **A forked task does not join the transaction.** Its writes are refused, unless it opens its own `in_tx`.
 - **A trap cannot be caught.** An index out of range in a listener ends the process.
-- **SQLite has one writer.** While a transaction is open, also a read-only one, every other write waits. The rule that only `in_tx` writes is a check of the SQL text there; on PostgreSQL the server enforces it.
+- **SQLite has one writer.** While a transaction is open, also a read-only one, every other write waits. The rule for ordinary writes is a check of the SQL text there; on PostgreSQL the server enforces it.
 - **On SQLite, do not drop or rename the indexes of the library.** Its queries name them.
 
 ## Compared with Spring Modulith
 
-The idea comes from [Spring Modulith](https://docs.spring.io/spring-modulith/reference/events.html), compared here with its documentation for version 2.2.
+This comparison uses the Spring Modulith documentation for version 2.2.
 
 | | Spring Modulith 2.2 | Transfusion 0.1 |
 |---|---|---|
@@ -250,7 +257,7 @@ Spring Modulith is mature and does much more. Transfusion only covers transactio
 
 Not decided and not promised:
 
-- Several workers per process, so a slow listener does not delay the others.
+- Several workers per process, so other listeners can run while one is slow.
 - Renewing the lease while a listener is still running.
 - Archiving completed publications in another table, instead of keeping or deleting them.
 

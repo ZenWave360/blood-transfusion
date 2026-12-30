@@ -1,6 +1,6 @@
 # Transfusion: specification
 
-This is how v0.1 behaves, and why. It is checked with Blood 0.0.25, SQLite on disk and PostgreSQL 16.3. "Transfusion" is a working name. For a first look, read the [README](../README.md).
+This is how v0.1 behaves, and why. It is checked with Blood 0.0.25, SQLite on disk and PostgreSQL 16.3. For a first look, read the [README](../README.md).
 
 The full design of the publication log is in [event-publication-registry.md](event-publication-registry.md).
 
@@ -136,10 +136,10 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 | `events.AfterCommitWithoutTx` | as `AfterCommit`, with no transaction open | no | the same |
 | `events.Independent` | in the worker, as soon as it is free | no | logged, no stored status |
 
-- **InTransaction.** The error rolls the transaction back when it leaves the transactional function. If the use case catches it and continues, nothing rolls back.
+- **InTransaction.** The error reaches the publisher. If it leaves the transactional function, the transaction rolls back. If the use case catches it and continues, the listener's earlier writes stay. To undo only those writes, publish inside a nested `in_tx` and catch its error. On PostgreSQL, a failed SQL statement blocks the transaction until it rolls back to a savepoint.
 - **AfterCommit.** If the transaction rolls back, the listener never receives the event. It is retried in every case, so it must tolerate repetition of its external effects.
 - **AfterCommitWithoutTx.** For slow external calls, which would otherwise keep a transaction open, and on SQLite block every other write. Its status is committed after it. To write or to publish, it calls an `in_tx` function. That work stays if the listener then fails, so the next attempt can publish the same result again, as a new event with its own `event_id`. Put the received `event_id` in the result, so that its listeners can recognise a repetition.
-- **`events.Delivery`** in the `needs` of either of the two gives `event_id()` and `attempt()`. The id is the same for every listener of the event and every attempt, so it can be the idempotency key of an external call. In the other modes it does not compile.
+- **`events.Delivery`** in the `needs` of either of the two gives `event_id()` and `attempt()`. The id is the same for every listener of the event and every attempt. If several listeners call the same external service, combine the id with the operation name to form an idempotency key. In the other modes it does not compile.
 - **Independent.** It may run before the transaction ends, so it must not assume that the publisher's data exists. If it needs that data, use `AfterCommit`. Its queue is in memory and is lost on restart. It has no transaction of its own: to write or to publish, it calls an `in_tx` function. Its failures are lost if the application provides no `std.Log` layer.
 - **An event with no listener of any mode** is logged as a warning, once for each event type and process. Publishing it succeeds.
 - **A listener deployed later does not receive earlier events.** Its rows are written when the event is published, only for the listeners of that moment.
@@ -166,9 +166,9 @@ One row per event and `AfterCommit` listener, written in the publishing transact
 - **Trap.** A trap, such as an index out of range, ends the process and cannot be caught. The lease expires, which counts as a failed attempt. The row becomes `FAILED`, and after a configured maximum of attempts it becomes `ABANDONED`. One bad event cannot crash the application forever.
 - **Unknown listener or event type.** An instance claims a row only if it has its listener and that listener takes its event type. The claim itself checks it, also for a retry by hand. Other rows stay untouched and use no attempts. Each pair of listener and type is logged once, at the start or within `recover_every`.
 - **Cancellation.** If the caller of `with_delivery` is cancelled, the listener it interrupts becomes `FAILED` with `events.Cancelled`, due at once. The attempt still counts, so an application cancelled again and again during the same listener can abandon it.
-- **Delivery** is at least once, so listeners must tolerate repetition of external effects.
+- **Delivery** is at least once while a delivery worker runs and the database is available, unless the publication is abandoned or no running application knows its listener and event type. In the latter case the row stays stored and a delivery worker reports it at warning level. Listeners must tolerate repetition of external effects.
 
-Normal path, without polling for committed events:
+Normal path, using in-memory notifications after commit:
 - Publishing stores the row and remembers its id in memory, inside the transaction.
 - After the outermost commit, the ids go to an in-memory queue of at most 1000. A rollback sends nothing. A nested commit sends nothing by itself.
 - The worker blocks on the queue and claims each row by id. If the claim fails, it does nothing.
@@ -176,7 +176,7 @@ Normal path, without polling for committed events:
 
 Retention of `COMPLETED` rows is configurable: keep them, or delete them after a given age. Archiving is out of scope for v0.1.
 
-Recovery path, on startup and at a low configurable frequency, enabled by default:
+Recovery path, on startup and every 60 seconds by default. It can run sooner when a retry or lease is due, or later if the worker is busy:
 - At the start, every `PUBLISHED` and `RESUBMITTED` row, whatever its age.
 - `FAILED` rows whose `next_attempt_at` is due.
 - Stale rows in `PUBLISHED`, `PROCESSING` or `RESUBMITTED`. A stale `PUBLISHED` row does not count as an attempt.
@@ -202,7 +202,7 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 - An `Independent` listener that publishes directly does not compile. It can call an `in_tx` function that publishes.
 - On PostgreSQL a failed statement blocks its whole transaction. To catch a database error and continue, put that work in a nested `in_tx`.
 
-**Every write needs `in_tx`. Outside it, only reads are allowed.** Anything else fails with `sql.Error.Transaction` and writes nothing. This also stops a write from a task forked inside a transaction, for example through `with_timeout` in a repository.
+**Ordinary SQL writes need `in_tx`.** Outside it, they fail with `sql.Error.Transaction`. For schema operations, `sql.exec_script` and `sql.migrate` can write outside `in_tx`. The ordinary write check also stops a write from a task forked inside a transaction, for example through `with_timeout` in a repository.
 - **PostgreSQL enforces it.** A query outside a transaction runs in a read-only one, in the same round trip. The server refuses `INSERT ... RETURNING`, a `WITH` that writes, and a `SELECT` that calls a writing function.
 - **On SQLite it is a check of the SQL text.** It accepts one `SELECT`, one `VALUES`, or one `WITH` without writing keywords, not even as names. It rejects everything else, including several statements in one text and unusual reads such as `EXPLAIN` and `PRAGMA`. It is a second barrier for a write hidden in a query: the driver of Blood 0.0.25 refuses the ones we tried, as the tests show.
 - **`SELECT ... FOR UPDATE` needs `in_tx`.** PostgreSQL refuses it outside. SQLite has no such statement.
@@ -227,7 +227,8 @@ Known limits:
 
 `tests/` checks this, and each transition of section 5, on SQLite and on PostgreSQL:
 
-- With `in_tx`, a synchronous listener failure rolls back the use case's writes, the listener's writes and the publication rows.
+- With `in_tx`, a synchronous listener failure that leaves the transactional function rolls back the use case's writes, the listener's writes and the publication rows.
+- When the use case catches that failure, the listener's earlier writes stay. Published inside a nested `in_tx`, they are undone.
 - With `in_tx`, an `AfterCommit` listener does not run before the commit, and never runs after a rollback.
 - When a nested rollback fails, nothing of the whole transaction is committed.
 - An `Independent` listener runs whether the transaction commits or rolls back.
@@ -235,14 +236,14 @@ Known limits:
 - A failed listener ends as `FAILED` with its code, and the other rows are still delivered.
 - An `AfterCommit` listener that writes, publishes another event and then fails leaves neither the write nor the new publication.
 - Publishing outside a transaction is rejected.
-- A write outside a transaction, or from a task forked inside one, is rejected, whatever `sql` function sends it.
+- An ordinary write outside a transaction, or from a task forked inside one, is rejected.
 - On PostgreSQL, a failed query outside a transaction does not cost its connection.
 - `COMPLETED` rows are kept, or deleted after the configured age. Rows in other statuses are never deleted.
 - When the connection is lost during `COMMIT`, the caller gets an error and the committed event is still delivered.
 - The after-commit signal behaves as section 6 says, for `in_tx` and for the worker's own transactions.
 - A row with an undecodable payload ends as `FAILED` with the bus code.
 - A row with an unknown listener, or with an event type that its listener does not take, is not claimed or changed, and is reported.
-- With no failures, delivery runs no periodic query for committed events.
+- Normal delivery uses commit notifications. Recovery also queries for missed or stale publications.
 - A due retry does not wait for a backlog of new rows, and the backlog is not taken for stale rows.
 - New events are delivered while retries never end, and a retry is delivered while new events never end.
 - If the process stops after the commit and before the dispatch, the event is delivered after a restart.
@@ -281,7 +282,7 @@ The rest has its own tests:
 - `provide` inside a `quote` is not built yet. `lib/tx/tx.blood` builds those nodes by hand.
 - A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
 - The event and listener names are stored. After renaming either, or changing the event type of a listener, its unfinished rows are left untouched and reported. Finish them first, or update the table.
-- **A lease is not renewed.** A listener that always takes longer than `lease` never completes, and is abandoned. With `AfterCommit` its work is undone each time. With `AfterCommitWithoutTx` it stays, and another attempt can start while the first one still runs. Set `lease` above the slowest listener.
+- **A lease is not renewed.** A listener that takes longer than `lease` can lose its claim when another process recovers the row. With `AfterCommit`, its transaction is undone. With `AfterCommitWithoutTx`, its work stays, and another attempt can start while the first one still runs. The publication is retried unless it has reached the attempt limit. If the claim is still valid, the listener can complete. Set `lease` above the slowest listener.
 - **One worker per process.** A slow listener delays the others of that process, also the `Independent` ones. On PostgreSQL, more processes share the work.
 - **The table can grow without slowing the delivery down.** Two partial indexes cover the unfinished rows and the completed ones. The SQLite of Blood 0.0.25 is its own implementation. It uses a partial index only in a query that names it with `INDEXED BY` and repeats its condition, so the queries of the library do both on SQLite. Do not drop or rename those indexes: the library would fail.
 - **Order is not guaranteed.** A retried event is delivered after later ones, and two instances deliver at the same time.
