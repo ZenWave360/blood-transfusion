@@ -68,3 +68,6 @@ test "sqlite: read-only refuses writes" { provide { std.sys.Host, std.tasks.Pool
 test "sqlite: read-only inside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("read-only inside a transaction")? == expected("read-only inside a transaction") } }
 /// SQLite has one write connection, and a transaction that only reads holds it too.
 test "sqlite: a write during a read-only transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a write during a read-only transaction")? == "ok waited=true orders=1" } }
+test "sqlite: one claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("one claim")? == expected("one claim") } }
+test "sqlite: lost claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("lost claim")? == expected("lost claim") } }
+test "sqlite: unknown listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("unknown listener")? == expected("unknown listener") } }

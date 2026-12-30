@@ -45,6 +45,9 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "read-only refuses writes" => provide { Shop.Live } { "${trying(false)} ${state()?} ${usable()}" }
         "read-only inside a transaction" => provide { Shop.Live } { "${trying(true)} ${state()?}" }
         "a write during a read-only transaction" => provide { Nap.Sleep } { during()? }
+        "one claim" => one_claim()?
+        "lost claim" => lost_claim()?
+        "unknown listener" => strangers()?
         _ => "no such scenario"
     }
 }
@@ -58,7 +61,7 @@ pub fn expected(name: str) -> str {
         "nested, outer failure" => "boom orders=0 stock=100 audit=0 publications=0 "
         "delivery fails" => "delivered=1 shipments=0 FAILED:library_tests.Boom"
         "delivery succeeds" => "delivered=1 shipments=1 COMPLETED: PUBLISHED: PUBLISHED:"
-        "bad rows" => "delivered=3 FAILED:events.UndecodablePayload FAILED:unknown listener COMPLETED:"
+        "bad rows" => "delivered=2 FAILED:events.UndecodablePayload PUBLISHED: COMPLETED:"
         "independent" => "library_tests.OutOfStock failed=1 [error independent listener library_tests.always_fails failed: library_tests.Boom]"
         "listener with a nested transaction" => "ok {\"tag\":\"kept\"}"
         "parallel" => "boom ok orders=1 stock=99 audit=1 publications=1"
@@ -81,7 +84,7 @@ pub fn expected(name: str) -> str {
         "a block with delivery" => "value 1 shipments=1 COMPLETED: COMPLETED: COMPLETED: failure=logged later=pending"
         "a block with delivery that fails" => "boom shipments=1 COMPLETED: COMPLETED: COMPLETED: failure=logged later=pending"
         "a block that fails during a listener" => "boom audit=1 COMPLETED:"
-        "a block cancelled during a listener" => "boom audit=0 PUBLISHED:"
+        "a block cancelled during a listener" => "boom audit=0 FAILED:events.Cancelled"
         "a block without the table" => "sql error orders=0"
         "published while stopping" => "orders=1 [error independent listener library_tests.always_fails did not run: published while the application stopped]"
         "publishing without delivery" => "ok library_tests.OutOfStock orders=1 stock=99 audit=1 publications=1 logged=2 queued=1 | shipments=1"
@@ -89,6 +92,9 @@ pub fn expected(name: str) -> str {
         "read-only snapshot" => "in_tx=0 0 | apart=1 2"
         "read-only refuses writes" => "nothing=saw 0 repository=refused returning=refused batch=refused service=refused sql.tx=refused orders=0 stock=100 audit=0 publications=0 $USABLE"
         "read-only inside a transaction" => "nothing=saw 1 repository=refused returning=refused batch=refused service=refused sql.tx=refused orders=0 stock=100 audit=6 publications=0"
+        "one claim" => "processing=1 won=1 again=no COMPLETED: attempts=1 again=no"
+        "lost claim" => "late=events.LostClaim shipments=0 failure=false new=ok shipments=1 COMPLETED:"
+        "unknown listener" => "FAILED:events.UndecodablePayload PUBLISHED: COMPLETED: reported=1 attempts=0"
         _ => "?"
     }
 }
@@ -343,7 +349,7 @@ fn sleepy(cancel: bool) -> str needs { Env } {
 /// The last pass runs `follow_up`, whose own event comes too late for `always_fails`.
 fn stopping() -> str needs { Env } fails { sql.Error } {
     try { tagged.in_tx("follow")? } catch { _ => () }
-    scope { let token = std.tasks.scope_token(); events.internal.work(std.sync.Atomic.new<bool>(true), token) }
+    scope { let token = std.tasks.scope_token(); events.internal.work(.{}, std.sync.Atomic.new<bool>(true), token) }
     let log = Notes.all()
     "orders=${n("SELECT count(*) FROM orders")?} ${log[(log.find("[error") ?? 0)..log.len()]}"
 }
@@ -386,4 +392,66 @@ fn during() -> str needs { Env, Nap } fails { sql.Error } {
         let _ = std.tasks.Task.join_ok(move t)
         "$wrote waited=$waited orders=${n("SELECT count(*) FROM orders")?}"
     }
+}
+
+// Claims.
+
+/// The only publication: `ship` for order 1.
+fn only_id() -> str needs { sql.Db } fails { sql.Error } { sql"SELECT * FROM event_publication".query_as<events.Publication>()?[0].id.clone() }
+fn claimed(id: str) -> Option<events.internal.Claim> needs { sql.Db, tx.Manager } fails { sql.Error } { events.internal.claim.in_tx(id, std.time.seconds(60))? }
+fn claims(id: str) -> Vec<events.internal.Claim> needs { sql.Db, tx.Manager } {
+    let got: Vec<events.internal.Claim> = []
+    for _ in 0..5 { match try { claimed(id)? } catch { _ => .None } { .Some(c) => got.push(c), .None => () } }
+    got
+}
+/// Four tasks want the same publication. The attempt is committed before any listener runs, and a completed one stays completed.
+fn one_claim() -> str needs { Env } fails { sql.Error } {
+    let _ = placing(1, 1, false)
+    let id = only_id()?
+    let won: Vec<events.internal.Claim> = []
+    scope {
+        let a = fork { claims(id) }
+        let b = fork { claims(id) }
+        let c = fork { claims(id) }
+        for c in claims(id) { won.push(c.clone()) }
+        for t in [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move c)] { for c in t { won.push(c.clone()) } }
+    }
+    let seen = Other.count("SELECT count(*) FROM event_publication WHERE status = 'PROCESSING' AND completion_attempts = 1 AND lease_until > processing_started_at")
+    let out = "processing=$seen won=${won.len()} again=${if claimed(id)? is .Some(_) { "yes" } else { "no" }}"
+    try { events.internal.attempt.in_tx(won[0])? } catch { events.ListenerFailed { .. } => (), e => fail e }
+    "$out${statuses_of(1)?} attempts=${n("SELECT completion_attempts FROM event_publication WHERE status = 'COMPLETED'")?} again=${if claimed(id)? is .Some(_) { "yes" } else { "no" }}"
+}
+/// The first publications only.
+fn statuses_of(limit: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let out = ""
+    for p in sql"SELECT * FROM event_publication ORDER BY ${events.internal.oldest_first()} LIMIT $limit".query_as<events.Publication>()? { out.push(" ${p.status}:${p.last_error ?? ""}") }
+    out
+}
+
+/// The first attempt outlives its lease and another one takes over. The late one may not leave anything behind.
+fn lost_claim() -> str needs { Env } fails { sql.Error } {
+    let _ = placing(1, 1, false)
+    let id = only_id()?
+    let Option.Some(old) = claimed(id)? else { return "no claim" }
+    sql.exec_script("UPDATE event_publication SET status = 'RESUBMITTED'")?
+    let Option.Some(new) = claimed(id)? else { return "no second claim" }
+    let late = attempting(old)
+    let kept = n("SELECT count(*) FROM shipments")?
+    let failure = events.internal.record_failure.in_tx(old, "late")?
+    "late=$late shipments=$kept failure=$failure new=${attempting(new)} shipments=${n("SELECT count(*) FROM shipments")?}${statuses_of(1)?}"
+}
+fn attempting(c: events.internal.Claim) -> str needs { Env } {
+    try { events.internal.attempt.in_tx(c)?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "sql $e" }
+}
+
+/// The worker leaves the row of `nobody` as it is and says so once, however often it looks.
+fn strangers() -> str needs { Env } fails { sql.Error } {
+    sql.exec_script(PUBLICATIONS.replace("NOW", if sql.Db.dialect() is .Sqlite { "0" } else { "now()" }))?
+    events.with_delivery { _worker =>
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
+        std.tasks.sleep(std.time.millis(150)) ?? ()
+    }?
+    let line = "there are publications for nobody"
+    let reported = (Notes.all().len() - Notes.all().replace(line, "").len()) / line.len()
+    "${statuses()?.trim()} reported=$reported attempts=${n("SELECT completion_attempts FROM event_publication WHERE subscriber_id = 'nobody'")?}"
 }

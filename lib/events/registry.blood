@@ -14,6 +14,10 @@ priv fn new_id() -> sql.Query needs { sql.Db } {
 }
 /// PostgreSQL's `now()` would be the start of the transaction.
 priv fn now() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("CAST(round(unixepoch('subsec') * 1000) AS INTEGER)") } else { sql.frag("clock_timestamp()") } }
+priv fn from_now(d: std.time.Duration) -> sql.Query needs { sql.Db } {
+    let ms = d.ns / 1000000
+    if on_sqlite() { sql"${now()} + $ms" } else { sql"${now()} + $ms * interval '1 millisecond'" }
+}
 /// Rows of the same instant keep their order on SQLite, whose clock counts milliseconds.
 pub fn oldest_first() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("publication_date, rowid") } else { sql.frag("publication_date, id") } }
 
@@ -22,15 +26,42 @@ priv fn register(event_id: str, listener: str, e: Envelope) -> Inserted needs { 
     let event = if event_id == "" { new_id() } else { sql"$event_id" }
     sql"INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date) VALUES(${new_id()}, $event, $listener, ${e.kind}, ${e.payload}, 'PUBLISHED', 0, ${now()}) RETURNING id, event_id".returning_one<Inserted>()?
 }
-priv fn published() -> Vec<events.Publication> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, last_error FROM event_publication WHERE status = 'PUBLISHED' ORDER BY ${oldest_first()}".query_as<events.Publication>()?
-}
-priv fn complete(id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE event_publication SET status = 'COMPLETED', completion_date = ${now()} WHERE id = $id AND status = 'PUBLISHED'".exec()?
-}
+/// One attempt to deliver one publication. The token is what lets this attempt, and no other, end it.
+@derive(sql.Row)
+pub struct Claim { pub id: str, pub event_id: str, pub subscriber_id: str, pub event_type: str, pub serialized_event: str, pub completion_attempts: i64, pub attempt_token: str }
+
+/// Takes a publication, or nothing when another attempt has it or already ended it. The attempt is counted and
+/// committed before the listener runs, so a listener that kills the process still uses up an attempt.
 @derive(tx.Transactional)
-fn record_failure(id: str, error: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = $error WHERE id = $id AND status = 'PUBLISHED'".exec()?
+pub fn claim(id: str, lease: std.time.Duration) -> Option<Claim> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE event_publication SET status = 'PROCESSING', completion_attempts = completion_attempts + 1, processing_started_at = ${now()}, lease_until = ${from_now(lease)}, attempt_token = ${new_id()} WHERE id = $id AND status IN ('PUBLISHED', 'RESUBMITTED') RETURNING id, event_id, subscriber_id, event_type, serialized_event, completion_attempts, attempt_token".returning_opt<Claim>()?
+}
+/// False when the claim was lost: the lease ran out and the publication went on without this attempt.
+pub fn complete(c: Claim) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE event_publication SET status = 'COMPLETED', completion_date = ${now()}, lease_until = NULL, attempt_token = NULL WHERE id = ${c.id} AND status = 'PROCESSING' AND attempt_token = ${c.attempt_token}".exec()? == 1
+}
+/// False when the claim was lost.
+@derive(tx.Transactional)
+pub fn record_failure(c: Claim, error: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = $error, lease_until = NULL, attempt_token = NULL WHERE id = ${c.id} AND status = 'PROCESSING' AND attempt_token = ${c.attempt_token}".exec()? == 1
+}
+
+@derive(sql.Row)
+priv struct Found { found: str }
+priv fn found(q: sql.Query) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in q.query_as<Found>()? { out.push(r.found.clone()) }
+    out
+}
+/// The oldest publications that nobody has attempted since they were stored or scheduled again.
+pub fn waiting(known: [str], limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    if known.len() == 0 { return [] }
+    found(sql"SELECT id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'RESUBMITTED') AND subscriber_id IN ${sql.list(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
+}
+/// Listeners with unfinished publications that this application does not have.
+pub fn unknown(known: [str]) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let others = if known.len() == 0 { sql.frag("1 = 1") } else { sql"subscriber_id NOT IN ${sql.list(known)}" }
+    found(sql"SELECT DISTINCT subscriber_id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'PROCESSING', 'FAILED', 'RESUBMITTED') AND $others ORDER BY subscriber_id")?
 }
 
 /// Fails if the publications cannot be read.

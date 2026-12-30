@@ -192,3 +192,9 @@ test "pg: read-only refuses writes" { provide { std.sys.Host, std.tasks.PoolTask
 test "pg: read-only inside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only inside a transaction", "transfusion_test_read_only_inside_a_transaction", "")? == expected("read-only inside a transaction") } }
 @tag("postgres")
 test "pg: a write during a read-only transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a write during a read-only transaction", "transfusion_test_a_write_during_a_read_only_transaction", "")? == "ok waited=false orders=1" } }
+@tag("postgres")
+test "pg: one claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("one claim", "transfusion_test_one_claim", "")? == expected("one claim") } }
+@tag("postgres")
+test "pg: lost claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost claim", "transfusion_test_lost_claim", "")? == expected("lost claim") } }
+@tag("postgres")
+test "pg: unknown listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("unknown listener", "transfusion_test_unknown_listener", "")? == expected("unknown listener") } }

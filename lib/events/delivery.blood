@@ -81,25 +81,35 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
 
 /// One listener, its writes, its events and its status, in one transaction.
 @derive(tx.Transactional)
-fn attempt(p: events.Publication) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
-    for more in invoke(p.subscriber_id, Envelope { kind: p.event_type.clone(), payload: p.serialized_event.clone() })? { Bus.publish_envelope(more)? }
-    complete(p.id)?
+pub fn attempt(c: Claim) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
+    for more in invoke(c.subscriber_id, Envelope { kind: c.event_type.clone(), payload: c.serialized_event.clone() })? { Bus.publish_envelope(more)? }
+    if !complete(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 
-/// Delivers every pending publication and records how each listener ended.
-pub fn deliver_pending() -> u64 needs { Listeners, Bus, sql.Db, tx.Manager } fails { sql.Error } { deliver_while({ => false }, { => false })? }
+/// The after-commit listeners of this application. Only their publications are claimed.
+pub fn known() -> Vec<str> needs { Listeners } {
+    let subs: Vec<Subscription> = []
+    Listeners.subscriptions(EVERY_KIND, mut subs)
+    let out: Vec<str> = []
+    for s in subs { if s.phase is .AfterCommit { out.push(s.listener.clone()) } }
+    out
+}
 
-/// The same, until it is told to stop. A listener that was cancelled did not fail: its publication stays PUBLISHED.
-priv fn deliver_while(stopping: || -> bool, cancelled: || -> bool) -> u64 needs { Listeners, Bus, sql.Db, tx.Manager } fails { sql.Error } {
-    let done: u64 = 0
-    for p in published()? {
-        if stopping() || cancelled() { break }
-        let error = try { attempt.in_tx(p)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
-        if error != "" && cancelled() { break }
-        if error != "" { record_failure.in_tx(p.id, error)? }
-        done += 1
-    }
-    done
+/// Claims one publication, runs its listener and records how it ended.
+priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+    let c = match claim.in_tx(id, options.lease)? { .Some(c) => c, .None => return }
+    let error = try { attempt.in_tx(c)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
+    if error == "" { return }
+    // The listener did not fail by itself. A `defer` is not cancelled, so the publication does not wait for its lease.
+    if cancelled() { defer { let _ = (try record_failure.in_tx(c, "events.Cancelled")).ok() }; return }
+    if !record_failure.in_tx(c, error)? { std.Log.warn("listener ${c.subscriber_id} ran longer than its lease: its work was undone, and the event goes to another attempt") }
+}
+
+/// Delivers the waiting publications of this moment and returns how many there were. For tests.
+pub fn deliver_pending() -> u64 needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+    let ids = waiting(known(), 1000)?
+    for id in ids { deliver(id, .{}, { => false })? }
+    ids.len()
 }
 
 pub fn independent(kind: str) -> Vec<Subscription> needs { Independents } {
@@ -122,11 +132,20 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
 }
 
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
-pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {
+pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {
+    let mine = known()
+    let reported: Vec<str> = []
     let last = ""
     while !stop.load(.Acquire) {
         let _ = deliver_detached()
-        let problem = try { let _ = deliver_while({ => stop.load(.Acquire) }, { => cancelled.is_cancelled() })?; "" } catch { e => "sql.$e" }
+        let problem = try {
+            for id in waiting(mine, 100)? {
+                if stop.load(.Acquire) || cancelled.is_cancelled() { break }
+                deliver(id, options, { => cancelled.is_cancelled() })?
+            }
+            report_unknown(mine, mut reported)?
+            ""
+        } catch { e => "sql.$e" }
         // Once, not every time round.
         if problem != "" && problem != last && !cancelled.is_cancelled() { std.Log.error("events are not being delivered: $problem") }
         last = problem
@@ -136,5 +155,14 @@ pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs
     let _ = deliver_detached()
     for e in Detached.take() {
         for s in independent(e.kind) { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
+    }
+}
+/// Each unknown listener is logged once.
+priv fn report_unknown(known: [str], mut reported: Vec<str>) needs { sql.Db, std.Log } fails { sql.Error } {
+    for listener in unknown(known)? {
+        if !reported.contains(listener) {
+            std.Log.warn("there are publications for $listener, which this application does not have: they are left untouched")
+            reported.push(listener.clone())
+        }
     }
 }
