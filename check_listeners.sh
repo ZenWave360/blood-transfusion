@@ -3,6 +3,7 @@
 # It asks the compiler, so it does not depend on how the code is written. Run it from the workspace root:
 #   ./check_listeners.sh             some function outside the tests must provide each listener
 #   ./check_listeners.sh app.main    one of the programs named here must provide it
+# It does not prove that they run: the compiler says which function provides a listener, not which code runs inside that `provide`.
 # A listener in a test file (*_tests.blood) may be provided only by tests.
 # On Windows, run it in Git Bash. BLOOD is the command to use instead of `blood`.
 blood=${BLOOD:-blood}
@@ -73,5 +74,6 @@ printf '%s\n--\n%s\n--\n%s\n' "$impls" "$layers" "$uses" | awk -F '\t' -v entrie
       print "missing: " name ", in module " module " (" at[listener[k]] "): " why; bad++
     }
     if (bad) { print bad " of " total " listeners would never run"; exit 1 }
-    print "ok: " total " listeners, all of them provided"
+    print "ok: " total " listeners, each one is provided somewhere in " (entries == "" ? "a function outside the tests" : "the programs named")
+    print "limit: this does not prove that they run. The compiler says which function provides a listener, not which code runs inside that `provide`"
   }'

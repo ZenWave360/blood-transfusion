@@ -15,8 +15,9 @@ expect() {
 cp -R "$shop" "$dir/shop"
 
 # `orders` publishes and does not listen.
-check; expect "complete modules, one with no listeners" 0 "ok: 4 listeners, all of them provided"
-check app.main; expect "complete modules, by program" 0 "ok: 4 listeners, all of them provided"
+check; expect "complete modules, one with no listeners" 0 "ok: 4 listeners, each one is provided somewhere in a function outside the tests"
+expect "  and the limit is stated" 0 "limit: this does not prove that they run"
+check app.main; expect "complete modules, by program" 0 "ok: 4 listeners, each one is provided somewhere in the programs named"
 
 cat >> "$notify" <<'X'
 
@@ -46,6 +47,20 @@ expect "a listener that only a test provides" 1 "missing: notify.tested"
 expect "nothing else" 1 "3 of 9 listeners would never run"
 check app.main
 expect "a listener that only another program provides" 1 "missing: notify.elsewhere"
+
+# Around code that publishes nothing: the compiler does not say it, so the answer is `ok` with the limit.
+rm -r "$shop"; cp -R "$dir/shop" "$shop"
+cat >> "$shop/app/main.blood" <<'X'
+
+@derive(events.Independent)
+pub fn isolated(_e: orders.OrderPlaced) {}
+fn noop() {}
+fn unrelated() { provide { events.internal.UpperListeners.None, isolated.Listener } { noop() } }
+X
+check app.main; expect "a listener provided by a function that the program does not call" 1 "missing: app.isolated"
+sed 's/^        migrate()?$/        migrate()?; unrelated()/' "$shop/app/main.blood" > "$dir/f" && cp "$dir/f" "$shop/app/main.blood"
+check app.main; expect "a listener provided around other code is not detected" 0 "ok: 5 listeners"
+expect "  and the limit is stated" 0 "limit: this does not prove that they run"
 
 echo 'fn broken() { nowhere() }' >> "$notify"
 check; expect "code that does not compile" 2 "the workspace does not compile"

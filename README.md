@@ -137,7 +137,7 @@ Sería el estilo de `@derive(http.Api)`: un `service` con una operación por lis
 |---|---|
 | Blood hoy | `needs`/`fails`, capas encadenadas, `bundle`, `@derive` sobre funciones que genera capas, `sql.tx_write`, `sql.InTx`, `std.tasks` |
 | Librería (`lib/`, unas 1200 líneas) | los cuatro derives, el publicador, la tabla de publicaciones, la entrega y los estados |
-| Herramienta externa | listeners olvidados: `check_listeners.sh` pregunta al compilador quién provee cada uno |
+| Herramienta externa | listeners olvidados: `check_listeners.sh` pregunta al compilador qué función provee cada uno, sin saber para qué código |
 | Cambio en el compilador | que un deriver enumere los listeners de todo el programa: solo ve su propio destino y lo que este alcanza |
 
 El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una lista funciones con `needs`. El registro clásico `Map<Tipo, List<Handler>>` no se puede escribir.
@@ -191,7 +191,7 @@ Si el error aparece en un listener `Independent`, llega al log como `independent
 
 ## Límites
 
-- **Un listener que no está en el bundle compila y no se ejecuta.** Ni `blood check` ni `blood lint` lo detectan. Lo detecta `./check_listeners.sh app.main`, que falla con su nombre, su módulo y el motivo. Hay que ejecutarlo aparte, por ejemplo en CI. En Windows, desde Git Bash.
+- **Un listener que no está en el bundle compila y no se ejecuta.** Ni `blood check` ni `blood lint` lo detectan. Lo detecta `./check_listeners.sh app.main`, que falla con su nombre, su módulo y el motivo. **No demuestra que los demás se ejecuten:** el compilador dice qué función provee cada listener, no qué código corre dentro de ese `provide`. Si es otro código, el listener no recibe nada y el script no lo ve. Hay que ejecutarlo aparte, por ejemplo en CI. En Windows, desde Git Bash.
 - **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
 - **La reserva no se renueva.** Un listener que siempre tarda más que `lease` no termina nunca: su trabajo se deshace y acaba abandonado. Pon `lease` por encima del listener más lento.
 - **Hay un worker por proceso,** así que un listener lento retrasa a los demás de ese proceso.

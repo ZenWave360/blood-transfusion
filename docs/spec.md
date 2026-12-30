@@ -103,7 +103,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 |---|---|
 | the log, `tx.sqlite.Join` or `events.Live` | it does not compile |
 | `events.with_delivery`, and the application publishes | it does not compile: nothing provides `events.Publisher` |
-| the bundle of a module | it compiles, and its listeners never run: `check_listeners.sh` fails |
+| the bundle of a module | it compiles, and its listeners never run: `check_listeners.sh` fails, with the limit of section 9 |
 
 **`events.with_delivery`**
 - A worker delivers events while the block runs.
@@ -267,7 +267,7 @@ Milestones 1 to 4 are done, checked with Blood 0.0.25 on SQLite on disk and Post
 - The registry lifecycle of section 5. `tests/` covers each transition on both databases.
 - Crashes are real: `crash_tests/run.sh` kills processes with SIGKILL after the commit, during a listener, after its work, after an external call, and before and after the `in_tx` that publishes the answer. It also lets a listener trap until it is abandoned, and has two processes compete for 300 rows on PostgreSQL, one of them killed.
 
-- `check_listeners.sh` finds listeners that are derived but not provided. `tests/check_listeners.sh` tests it.
+- `check_listeners.sh` finds listeners that are derived but that no program provides. It does not prove that the others run. `tests/check_listeners.sh` tests it.
 
 Not done: CI (milestone 5).
 
@@ -294,7 +294,7 @@ Not done: CI (milestone 5).
 - `sql.sqlite` has a single writer. While a listener's transaction is open, every other write in the application waits.
 - **Blood cannot reject a forgotten listener by itself.** A derive sees one function, not the program. `blood check` accepts a layer that nobody provides. `blood lint --dead` reports a bundle that nobody uses, but treats every function with a derive as used. So `check_listeners.sh` asks the compiler, with `blood show --callers`, which listeners exist and who provides them, directly or through bundles and functions. It fails with the name, the module, the place and the reason. With program names, as in `./check_listeners.sh app.main`, one of those programs must provide each listener. Without them, any function outside the tests is enough.
   - It is a separate command: an application that does not run it is not protected.
-  - It proves that a program refers to the listener, not that the code providing it runs.
+  - It does not prove that every listener runs, and its output says so. The compiler tells which function provides a listener, not which code runs inside that `provide`. A listener provided around code that publishes nothing is reported as provided.
 
 ## 10. Open questions
 
