@@ -45,24 +45,107 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 - **Si la aplicación publica y se olvida `with_delivery`, no compila.** Para tests, y para procesos que solo publican, se renuncia de forma explícita con `events.Publisher.WithoutDelivery`: las filas `AfterCommit` quedan guardadas para otro proceso, y cada listener `Independent` que no se ejecuta queda en el log. Si nadie recibe el log, publicar falla.
 - Las capas propias que publican van dentro del bloque, junto a `Publisher.WithDelivery`.
 
-Desde otro repositorio, los tres paquetes con el mismo `rev`:
+### En un proyecto nuevo
+
+En un directorio vacío, guarda `package.blood` y `shop.blood`, y ejecuta `blood pkg lock && blood run`. Todos los paquetes de esta librería llevan el mismo `rev`.
+
+`package.blood` para SQLite:
 
 ```blood
-Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "SHA", path: "lib/tx" }, caps: [.Clock] }
-Dep { name: "events", source: .Git { url: "...", rev: "SHA", path: "lib/events" }, caps: [.Clock, .Scheduler] }
-// solo con PostgreSQL
-Dep { name: "tx.pg", source: .Git { url: "...", rev: "SHA", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+Package {
+    name: "shop"
+    entry: "shop.main"
+    toolchain: "0.0.25"
+    deps: [
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
 ```
 
-Con `tx.pg`, el proyecto debe dar permisos a sus dependencias:
+`shop.blood`:
 
 ```blood
-grants: [
-    Grant { via: ["tx.pg", "sql.pg"], caps: [.Clock, .Fs, .Net, .Random] }
-    Grant { via: ["tx.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
-    Grant { via: ["tx.pg", "sql.pg", "tls"], caps: [.Fs] }
-    Grant { via: ["tx.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
-]
+namespace shop
+
+/// The event. The module that publishes it does not know who listens.
+@derive(std.Json, events.Event)
+pub struct OrderPlaced { pub id: i64 }
+
+/// `place.in_tx(id)` runs this function in a transaction: the order and its event are stored together, or neither.
+@derive(tx.Transactional)
+fn place(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    let _ = sql"INSERT INTO orders(id) VALUES($id)".exec()?
+    events.publish(OrderPlaced { id })?
+}
+
+/// Runs after the commit, in its own transaction. If it fails, it is tried again.
+@derive(events.AfterCommit)
+pub fn confirm(e: OrderPlaced) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("order ${e.id} confirmed") }
+
+/// Prints warnings and errors. Without a log, the failures of the library would be silent.
+layer Log: std.Log needs { std.sys.Stdio } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Warn.severity() }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { std.sys.Stdio.eprintln(msg) }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+fn run() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed } {
+    // Creates what is missing, on every start.
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "events", up: events.SCHEMA_SQLITE },
+        sql.Migration { version: 2, name: "orders", up: "CREATE TABLE orders(id BIGINT PRIMARY KEY)" },
+    ])?
+    // Events are delivered while this block runs. A real application would listen for requests here.
+    events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
+        place.in_tx(sql.scalar<i64>("SELECT count(*) + 1 FROM orders", [])?)?
+        std.tasks.sleep(std.time.millis(200)) ?? ()
+    } }?
+}
+
+pub fn main() fails { sql.Error, events.ListenerFailed } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log,
+              sql.sqlite.Open("shop.db", .{}), tx.sqlite.Join,
+              events.Live, confirm.Listener } { run()? }
+}
+```
+
+`package.blood` para PostgreSQL:
+
+```blood
+Package {
+    name: "shop"
+    entry: "shop.main"
+    toolchain: "0.0.25"
+    deps: [
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "8d3395ba7773fcc153bc197eafeda49e970d5b42", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    grants: [
+        Grant { via: ["tx.pg", "sql.pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["tx.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["tx.pg", "sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["tx.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+```
+
+En `shop.blood` cambian la migración, que usa `events.SCHEMA_PG`, y `main`:
+
+```blood
+pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log,
+              tx.pg.Open(tx.pg.config(std.sys.Env.var("DATABASE_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/shop")?),
+              events.Live, confirm.Listener } { run()? }
+}
 ```
 
 ## Idea
