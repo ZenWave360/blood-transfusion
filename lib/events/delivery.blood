@@ -252,11 +252,8 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
                 let next = if more || r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(std.num.min<i64>(next_due(mine)? ?? every, every), PAUSE_MS) }
                 look_at = after(std.time.millis(next))
             }
-            turn = !turn
-            let next = if again_at < again.len() && (turn || at >= todo.len()) { again_at += 1; again[again_at - 1].clone() } else if at < todo.len() { at += 1; todo[at - 1].clone() } else { "" }
-            if next != "" {
-                if deliver(next, mine, options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
-            } else {
+            // Also while there are retries, which may never end.
+            if at >= todo.len() {
                 let (ids, missed) = Inbox.take()
                 if missed { search = true }
                 at = 0
@@ -266,8 +263,12 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
                     for id in found { todo.push(id.clone()) }
                     search = found.len() == BATCH.to_u64()
                 }
-                idle = todo.len() == 0 && !owed
             }
+            turn = !turn
+            let next = if again_at < again.len() && (turn || at >= todo.len()) { again_at += 1; again[again_at - 1].clone() } else if at < todo.len() { at += 1; todo[at - 1].clone() } else { "" }
+            if next != "" {
+                if deliver(next, mine, options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
+            } else { idle = !owed }
             ""
         } catch { e => "sql.$e" }
         if problem != "" {

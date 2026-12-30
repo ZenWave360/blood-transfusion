@@ -133,3 +133,6 @@ fn starts(by_script: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Ran
 test "sqlite: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts(false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 test "sqlite: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts(true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 test "sqlite: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("an event without listeners")? == expected("an event without listeners") } }
+test "sqlite: new events while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("new events while retries never end")? == expected("new events while retries never end") } }
+test "sqlite: old rows while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("old rows while retries never end")? == expected("old rows while retries never end") } }
+test "sqlite: a retry while new events never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a retry while new events never end")? == expected("a retry while new events never end") } }

@@ -66,6 +66,9 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "recovery during a backlog" => backlog()?
         "published while stopping, without a log" => provide { std.Log.Null } { dropped()? }
         "an event without listeners" => unheard()?
+        "new events while retries never end" => streaming("both")?
+        "old rows while retries never end" => streaming("old")?
+        "a retry while new events never end" => streaming("new")?
         _ => "no such scenario"
     }
 }
@@ -131,6 +134,9 @@ pub fn expected(name: str) -> str {
         "recovery during a backlog" => "retried=COMPLETED/2 early=yes | completed=601 stale=0 interrupted=COMPLETED:events.Stale"
         "published while stopping, without a log" => "orders=1 error=library_tests.always_fails:events.Stopped | body error=boom | nothing dropped=ok"
         "an event without listeners" => "logged=2 warned=2 publications=0 only_independent=0"
+        "new events while retries never end" => "new=yes retried=yes"
+        "old rows while retries never end" => "new=yes retried=yes"
+        "a retry while new events never end" => "new=yes retried=yes"
         _ => "?"
     }
 }
@@ -883,4 +889,37 @@ fn unheard() -> str needs { Env } fails { sql.Error } {
     let log = Notes.all()
     let each = times(log, "[warn library_tests.Unheard was published, but no listener receives it]") + times(log, "[warn library_tests.AlsoUnheard was published, but no listener receives it]")
     "logged=$each warned=${times(log, "[warn")} publications=${n("SELECT count(*) FROM event_publication")?} only_independent=${times(log, "OnlyIndependent was published")}"
+}
+
+// Retries and new events, when one of them never ends.
+
+@derive(std.Json, events.Event)
+pub struct Drop { pub fails_again: bool, pub brings_another: bool }
+/// A second attempt fails again, or not. A first one can publish the next event.
+@derive(events.AfterCommit)
+pub fn stream(e: Drop) needs { events.Delivery, Notes, events.Publisher, tx.Current } fails { Boom, events.ListenerFailed, sql.Error } {
+    if events.Delivery.attempt() > 1 { Notes.add("retry"); if e.fails_again { fail Boom {} }; return }
+    Notes.add("new")
+    if e.brings_another { events.publish(Drop { fails_again: true, brings_another: true })? }
+}
+@derive(tx.Transactional)
+fn dropping() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Drop { fails_again: true, brings_another: false })? }
+fn streamed() -> (u64, u64) needs { Notes } { let log = Notes.all(); (times(log, "[new]"), times(log, "[retry]")) }
+/// `both`: more retries than one search brings, always due again, and new events that arrive meanwhile.
+/// `old`: the same, and 250 rows from before the start. `new`: one retry, and events that always bring another one.
+fn streaming(mode: str) -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
+    if mode != "both" { tag_rows(0, 250, "PUBLISHED", 0)? }
+    tag_rows(250, if mode == "new" { 251 } else { 460 }, "FAILED", 1)?
+    sql.exec_script("UPDATE event_publication SET subscriber_id = 'library_tests.stream', event_type = 'library_tests.Drop', serialized_event = '{\"fails_again\":${mode != "new"},\"brings_another\":${mode == "new"}}'")?
+    let share: u64 = if mode == "new" { 1 } else { 20 }
+    events.with_delivery(.{ max_attempts: 100000, recover_every: std.time.millis(100), first_retry: std.time.millis(0) }) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        for _ in 0..1000 {
+            let (new, retried) = streamed()
+            if new + retried >= 320 { break }
+            if mode == "both" { dropping.in_tx()? }
+            std.tasks.sleep(std.time.millis(5)) ?? break
+        }
+    } }?
+    let (new, retried) = streamed()
+    "new=${if new >= share { "yes" } else { "$new" }} retried=${if retried >= share { "yes" } else { "$retried" }}"
 }

@@ -251,6 +251,12 @@ test "pg: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTa
 test "pg: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts_again", true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 @tag("postgres")
 test "pg: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an event without listeners", "transfusion_test_an_event_without_listeners", "")? == expected("an event without listeners") } }
+@tag("postgres")
+test "pg: new events while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("new events while retries never end", "transfusion_test_new_while_retries", "")? == expected("new events while retries never end") } }
+@tag("postgres")
+test "pg: old rows while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("old rows while retries never end", "transfusion_test_old_while_retries", "")? == expected("old rows while retries never end") } }
+@tag("postgres")
+test "pg: a retry while new events never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a retry while new events never end", "transfusion_test_retry_while_new", "")? == expected("a retry while new events never end") } }
 /// The server commits, and its answer to COMMIT gets lost with the connection.
 layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
