@@ -63,6 +63,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "a caught conflict" => conflicts()?
         "publications of other applications" => not_ours()?
         "no attempts left" => used_up()?
+        "recovery during a backlog" => backlog()?
         _ => "no such scenario"
     }
 }
@@ -125,6 +126,7 @@ pub fn expected(name: str) -> str {
         "a caught conflict" => "boom orders=0 stock=100 audit=0 publications=0"
         "publications of other applications" => "ABANDONED/3 FAILED/1 PROCESSING/1 PUBLISHED/0 RESUBMITTED/0 delivered=1 shipments=0 failed=0 nobody=1 ship=1"
         "no attempts left" => "abandoned=100 scheduled=0 | abandoned=1 scheduled=0 | lowered: claimed=no waiting=0 | abandoned=102 max=3"
+        "recovery during a backlog" => "retried=COMPLETED/2 early=yes | completed=601 stale=0 interrupted=COMPLETED:events.Stale"
         _ => "?"
     }
 }
@@ -776,7 +778,7 @@ fn used_up() -> str needs { Env } fails { sql.Error } {
     tag_rows(0, 101, "FAILED", 3)?
     let out = ""
     for _ in 0..2 {
-        let r = events.internal.recover.in_tx(events.internal.known(), options, 100)?
+        let r = events.internal.recover.in_tx(events.internal.known(), options, 100, true)?
         out.push("abandoned=${r.abandoned.len()} scheduled=${r.ids.len()} | ")
     }
     tag_rows(101, 102, "RESUBMITTED", 3)?
@@ -786,4 +788,24 @@ fn used_up() -> str needs { Env } fails { sql.Error } {
     let given_up = "SELECT count(*) FROM event_publication WHERE status = 'ABANDONED'"
     events.with_delivery(options) { _worker => until(given_up, 102) }?
     "${out}abandoned=${n(given_up)?} max=${n("SELECT max(completion_attempts) FROM event_publication")?}"
+}
+
+/// 600 old rows wait, and one that failed is due. It does not wait for them, and none of them is taken for a stale one.
+/// A row that another process left behind is found as such when they are done.
+fn backlog() -> str needs { Env } fails { sql.Error } {
+    tag_rows(0, 600, "PUBLISHED", 0)?
+    interrupted("library_tests.on_tag", 1, if sql.Db.dialect() is .Sqlite { "0" } else { "now()" })?
+    sql.exec_script("UPDATE event_publication SET status = 'FAILED', next_attempt_at = publication_date, lease_until = NULL, attempt_token = NULL WHERE status = 'PROCESSING'")?
+    let due = "SELECT count(*) FROM event_publication WHERE status = 'COMPLETED' AND completion_attempts = 2"
+    let done = "SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'"
+    let first = events.with_delivery(.{ recover_every: std.time.millis(100), stale_after: std.time.millis(1) }) { _worker =>
+        until(due, 1)
+        let first = "retried=${if n(due)? == 1 { "COMPLETED/2" } else { "no" }} early=${if n(done)? < 500 { "yes" } else { "no" }}"
+        for _ in 0..10 { if n(done)? == 601 { break }; until(done, 601) }
+        let stale = n("SELECT count(*) FROM event_publication WHERE last_error = 'events.Stale'")?
+        shipped_quietly()?
+        until(done, 602)
+        "$first | completed=${n(done)? - 1} stale=$stale"
+    }?
+    "$first interrupted=${status("library_tests.count_shipped")?}"
 }

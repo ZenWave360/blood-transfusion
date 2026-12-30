@@ -228,3 +228,5 @@ test "pg: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks } { a
 test "pg: publications of other applications" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publications of other applications", "transfusion_test_publications_of_other_applications", "")? == expected("publications of other applications") } }
 @tag("postgres")
 test "pg: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("no attempts left", "transfusion_test_no_attempts_left", "")? == expected("no attempts left") } }
+@tag("postgres")
+test "pg: recovery during a backlog" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("recovery during a backlog", "transfusion_test_recovery_during_a_backlog", "")? == expected("recovery during a backlog") } }

@@ -175,6 +175,8 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 - At the start, every `PUBLISHED` and `RESUBMITTED` row, whatever its age.
 - `FAILED` rows whose `next_attempt_at` is due.
 - Stale rows in `PUBLISHED`, `PROCESSING` or `RESUBMITTED`. A stale `PUBLISHED` row does not count as an attempt.
+- It runs when it is due, also while new rows keep arriving. New rows and retries then take turns.
+- Rows in `PUBLISHED` or `RESUBMITTED` are not taken for stale while the worker still has a backlog, only when it has caught up.
 
 `last_error` is always a qualified name. The fields of the error are not stored.
 - Struct error: its type, such as `inventory.OutOfStock`.
@@ -235,6 +237,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] A row with an undecodable payload ends as `FAILED` with the bus code.
 - [x] A row with an unknown listener, or with an event type that its listener does not take, is not claimed or changed, and is reported.
 - [x] With no failures, delivery runs no periodic query for committed events.
+- [x] A due retry does not wait for a backlog of new rows, and the backlog is not taken for stale rows.
 - [x] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
 - [x] A `PUBLISHED` row is delivered after closing and reopening the application.
 - [x] A listener that always traps ends as `ABANDONED` after the maximum.

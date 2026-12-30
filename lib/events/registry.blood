@@ -89,16 +89,17 @@ pub struct Recovered { pub ids: Vec<str>, pub abandoned: Vec<Abandoned> }
 
 /// Takes up what was interrupted, schedules the failed publications whose time has come, and gives up on those that
 /// used all their attempts. An expired lease was a failed attempt: its process died, or its listener takes too long.
+/// `stale` says whether to look for the ones that nobody attempted. Not while the caller still has old ones to deliver.
 @derive(tx.Transactional)
-pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit: i64) -> Recovered needs { sql.Db } fails { sql.Error } {
+pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit: i64, stale: bool) -> Recovered needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return Recovered { ids: [], abandoned: [] } }
     let ours = ours(known)
     for e in sql"SELECT id, attempt_token, completion_attempts FROM event_publication WHERE status = 'PROCESSING' AND lease_until <= ${now()} AND $ours ORDER BY lease_until LIMIT $limit ${skip_locked()}".query_as<Expired>()? {
         // The last attempt also becomes FAILED, so that it is abandoned, and reported, just below.
         let _ = end_attempt(e.id, e.attempt_token, "events.LeaseExpired", .Some(retry_after(e.completion_attempts, options) ?? std.time.millis(0)))?
     }
-    let stale = found(sql"SELECT id AS found FROM event_publication WHERE ((status = 'PUBLISHED' AND publication_date <= ${ago(options.stale_after)}) OR (status = 'RESUBMITTED' AND last_resubmission_date <= ${ago(options.stale_after)})) AND $ours ORDER BY publication_date LIMIT $limit ${skip_locked()}")?
-    if stale.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = 'events.Stale', next_attempt_at = ${now()} WHERE id IN ${sql.list(stale)}".exec()? }
+    let forgotten: Vec<str> = if !stale { [] } else { found(sql"SELECT id AS found FROM event_publication WHERE ((status = 'PUBLISHED' AND publication_date <= ${ago(options.stale_after)}) OR (status = 'RESUBMITTED' AND last_resubmission_date <= ${ago(options.stale_after)})) AND $ours ORDER BY publication_date LIMIT $limit ${skip_locked()}")? }
+    if forgotten.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = 'events.Stale', next_attempt_at = ${now()} WHERE id IN ${sql.list(forgotten)}".exec()? }
     let spent = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND completion_attempts >= ${most(options)} AND $ours LIMIT $limit ${skip_locked()}")?
     let abandoned: Vec<Abandoned> = if spent.len() == 0 { [] } else {
         sql"UPDATE event_publication SET status = 'ABANDONED', next_attempt_at = NULL WHERE id IN ${sql.list(spent)} RETURNING id, subscriber_id, completion_attempts, last_error".returning_all<Abandoned>()?

@@ -215,41 +215,52 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
     let mine = known()
     let reported: Vec<Stranger> = []
     let last = ""
+    // New publications, and the ones to attempt again. They take turns, so neither has to wait for all of the other.
     let todo: Vec<str> = []
     let at: u64 = 0
+    let again: Vec<str> = []
+    let again_at: u64 = 0
+    let turn = false
     // The table is only searched for new rows at the start, after a full inbox and after a database error.
     // Otherwise each commit brings its ids.
     let search = true
     // When to look for retries and interrupted publications, on the monotonic clock.
     let look_at: u64 = 0
+    // The last look did not search for stale rows, because the old rows were still being delivered.
+    let owed = false
     while !stop.load(.Acquire) && !cancelled.is_cancelled() {
         let _ = deliver_detached()
         let idle = false
         let problem = try {
-            if at < todo.len() {
-                at += 1
-                if deliver(todo[at - 1], mine, options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
+            let settled = !search && at >= todo.len()
+            if again_at >= again.len() && (std.sys.Clock.now() >= look_at || (owed && settled)) {
+                let r = recover.in_tx(mine, options, BATCH, settled)?
+                owed = !settled
+                again_at = 0
+                again = []
+                for id in r.ids { again.push(id.clone()) }
+                for a in r.abandoned { log_abandoned(a) }
+                let more = match options.delete_completed_after { .Some(age) => delete_completed.in_tx(age, BATCH)?, .None => false }
+                report_unknown(mine, mut reported)?
+                let every = options.recover_every.ns / 1000000
+                let next = if more || r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(std.num.min<i64>(next_due(mine)? ?? every, every), PAUSE_MS) }
+                look_at = after(std.time.millis(next))
+            }
+            turn = !turn
+            let next = if again_at < again.len() && (turn || at >= todo.len()) { again_at += 1; again[again_at - 1].clone() } else if at < todo.len() { at += 1; todo[at - 1].clone() } else { "" }
+            if next != "" {
+                if deliver(next, mine, options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
             } else {
                 let (ids, missed) = Inbox.take()
                 if missed { search = true }
                 at = 0
                 todo = ids
                 if search {
-                    // Before the recovery, which would take old rows for stale ones.
                     let found = waiting(mine, options, BATCH)?
                     for id in found { todo.push(id.clone()) }
                     search = found.len() == BATCH.to_u64()
-                } else if std.sys.Clock.now() >= look_at {
-                    let r = recover.in_tx(mine, options, BATCH)?
-                    for a in r.abandoned { log_abandoned(a) }
-                    for id in r.ids { todo.push(id.clone()) }
-                    let more = match options.delete_completed_after { .Some(age) => delete_completed.in_tx(age, BATCH)?, .None => false }
-                    report_unknown(mine, mut reported)?
-                    let every = options.recover_every.ns / 1000000
-                    let next = if more || r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(std.num.min<i64>(next_due(mine)? ?? every, every), PAUSE_MS) }
-                    look_at = after(std.time.millis(next))
                 }
-                idle = todo.len() == 0
+                idle = todo.len() == 0 && !owed
             }
             ""
         } catch { e => "sql.$e" }
