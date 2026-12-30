@@ -18,7 +18,11 @@ priv fn from_now(d: std.time.Duration) -> sql.Query needs { sql.Db } {
     let ms = d.ns / 1000000
     if on_sqlite() { sql"${now()} + $ms" } else { sql"${now()} + $ms * interval '1 millisecond'" }
 }
-priv fn ago(d: std.time.Duration) -> sql.Query needs { sql.Db } { from_now(std.time.Duration { ns: -d.ns }) }
+/// For conditions. The subquery makes PostgreSQL read its clock once, so that it can look the time up in an index.
+priv fn ago(d: std.time.Duration) -> sql.Query needs { sql.Db } {
+    let ms = d.ns / 1000000
+    if on_sqlite() { sql"${now()} - $ms" } else { sql"(SELECT ${now()}) - $ms * interval '1 millisecond'" }
+}
 /// Rows of the same instant keep their order on SQLite, whose clock counts milliseconds.
 pub fn oldest_first() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("publication_date, rowid") } else { sql.frag("publication_date, id") } }
 
@@ -39,6 +43,11 @@ priv fn ours(known: [Subscription]) -> sql.Query {
     sql"($any)"
 }
 priv fn pair(s: Subscription) -> sql.Query { sql"(subscriber_id, event_type) = ${sql.list([s.listener.clone(), s.kind.clone()])}" }
+
+/// The unfinished publications, and the completed ones. The SQLite of Blood 0.0.25 uses a partial index only in a query that
+/// names it and repeats its condition word for word. Otherwise it reads the whole table.
+pub fn open_rows() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("event_publication INDEXED BY event_publication_open WHERE status <> 'COMPLETED'") } else { sql.frag("event_publication WHERE status <> 'COMPLETED'") } }
+priv fn completed_rows() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("event_publication INDEXED BY event_publication_completed WHERE status = 'COMPLETED'") } else { sql.frag("event_publication WHERE status = 'COMPLETED'") } }
 
 /// A listener has at least one attempt.
 priv fn most(options: events.DeliveryOptions) -> i64 { std.num.max<i64>(options.max_attempts.to_i64(), 1) }
@@ -94,25 +103,29 @@ pub struct Recovered { pub ids: Vec<str>, pub abandoned: Vec<Abandoned> }
 pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit: i64, stale: bool) -> Recovered needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return Recovered { ids: [], abandoned: [] } }
     let ours = ours(known)
-    for e in sql"SELECT id, attempt_token, completion_attempts FROM event_publication WHERE status = 'PROCESSING' AND lease_until <= ${now()} AND $ours ORDER BY lease_until LIMIT $limit ${skip_locked()}".query_as<Expired>()? {
+    for e in sql"SELECT id, attempt_token, completion_attempts FROM ${open_rows()} AND status = 'PROCESSING' AND lease_until <= ${now()} AND $ours ORDER BY lease_until LIMIT $limit ${skip_locked()}".query_as<Expired>()? {
         // The last attempt also becomes FAILED, so that it is abandoned, and reported, just below.
         let _ = end_attempt(e.id, e.attempt_token, "events.LeaseExpired", .Some(retry_after(e.completion_attempts, options) ?? std.time.millis(0)))?
     }
-    let forgotten: Vec<str> = if !stale { [] } else { found(sql"SELECT id AS found FROM event_publication WHERE ((status = 'PUBLISHED' AND publication_date <= ${ago(options.stale_after)}) OR (status = 'RESUBMITTED' AND last_resubmission_date <= ${ago(options.stale_after)})) AND $ours ORDER BY publication_date LIMIT $limit ${skip_locked()}")? }
+    let forgotten: Vec<str> = if !stale { [] } else { found(sql"SELECT id AS found FROM ${open_rows()} AND ((status = 'PUBLISHED' AND publication_date <= ${ago(options.stale_after)}) OR (status = 'RESUBMITTED' AND last_resubmission_date <= ${ago(options.stale_after)})) AND $ours ORDER BY publication_date LIMIT $limit ${skip_locked()}")? }
     if forgotten.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = 'events.Stale', next_attempt_at = ${now()} WHERE id IN ${sql.list(forgotten)}".exec()? }
-    let spent = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND completion_attempts >= ${most(options)} AND $ours LIMIT $limit ${skip_locked()}")?
+    let spent = found(sql"SELECT id AS found FROM ${open_rows()} AND status = 'FAILED' AND completion_attempts >= ${most(options)} AND $ours LIMIT $limit ${skip_locked()}")?
     let abandoned: Vec<Abandoned> = if spent.len() == 0 { [] } else {
         sql"UPDATE event_publication SET status = 'ABANDONED', next_attempt_at = NULL WHERE id IN ${sql.list(spent)} RETURNING id, subscriber_id, completion_attempts, last_error".returning_all<Abandoned>()?
     }
     // There can be more without attempts than those of one search: the rest is not scheduled either.
-    let ids = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND next_attempt_at <= ${now()} AND completion_attempts < ${most(options)} AND $ours ORDER BY next_attempt_at LIMIT $limit ${skip_locked()}")?
+    let ids = found(sql"SELECT id AS found FROM ${open_rows()} AND status = 'FAILED' AND next_attempt_at <= ${now()} AND completion_attempts < ${most(options)} AND $ours ORDER BY next_attempt_at LIMIT $limit ${skip_locked()}")?
     if ids.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'RESUBMITTED', last_resubmission_date = ${now()}, next_attempt_at = NULL WHERE id IN ${sql.list(ids)}".exec()? }
     Recovered { ids, abandoned }
 }
-/// Deletes the oldest completed publications, whatever their listener. True when there may be more.
+/// Deletes completed publications of that age, whatever their listener. True when there may be more.
 @derive(tx.Transactional)
 pub fn delete_completed(age: std.time.Duration, limit: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    let old = found(sql"SELECT id AS found FROM event_publication WHERE status = 'COMPLETED' AND completion_date <= ${ago(age)} ORDER BY completion_date LIMIT $limit ${skip_locked()}")?
+    let old = if on_sqlite() {
+        // It finds a time in the index only when the time is a parameter. With `ORDER BY` it would read them all; the index has that order.
+        let before = sql"SELECT ${ago(age)}".scalar<i64>()?
+        found(sql"SELECT id AS found FROM ${completed_rows()} AND completion_date <= $before LIMIT $limit")?
+    } else { found(sql"SELECT id AS found FROM ${completed_rows()} AND completion_date <= ${ago(age)} ORDER BY completion_date LIMIT $limit ${skip_locked()}")? }
     if old.len() > 0 { let _ = sql"DELETE FROM event_publication WHERE status = 'COMPLETED' AND id IN ${sql.list(old)}".exec()? }
     old.len().to_i64() == limit
 }
@@ -122,7 +135,7 @@ priv fn skip_locked() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag(
 pub fn next_due(known: [Subscription]) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return .None }
     let first = if on_sqlite() { sql"min(COALESCE(next_attempt_at, lease_until)) - ${now()}" } else { sql"ceil(extract(epoch FROM min(COALESCE(next_attempt_at, lease_until)) - ${now()}) * 1000)::bigint" }
-    sql"SELECT $first FROM event_publication WHERE status IN ('FAILED', 'PROCESSING') AND ${ours(known)}".scalar<Option<i64>>()?
+    sql"SELECT $first FROM ${open_rows()} AND status IN ('FAILED', 'PROCESSING') AND ${ours(known)}".scalar<Option<i64>>()?
 }
 
 @derive(sql.Row)
@@ -135,15 +148,15 @@ priv fn found(q: sql.Query) -> Vec<str> needs { sql.Db } fails { sql.Error } {
 /// The oldest publications that nobody has attempted since they were stored or scheduled again.
 pub fn waiting(known: [Subscription], options: events.DeliveryOptions, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return [] }
-    found(sql"SELECT id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'RESUBMITTED') AND completion_attempts < ${most(options)} AND ${ours(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
+    found(sql"SELECT id AS found FROM ${open_rows()} AND status IN ('PUBLISHED', 'RESUBMITTED') AND completion_attempts < ${most(options)} AND ${ours(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
 }
 /// A listener and an event type of unfinished publications.
 @derive(sql.Row, Eq)
 pub struct Stranger { pub subscriber_id: str, pub event_type: str }
 /// Those that this application cannot deliver: it does not have the listener, or that listener takes another event type.
 pub fn unknown(known: [Subscription]) -> Vec<Stranger> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT DISTINCT subscriber_id, event_type FROM event_publication WHERE status IN ('PUBLISHED', 'PROCESSING', 'FAILED', 'RESUBMITTED') AND NOT ${ours(known)} ORDER BY subscriber_id, event_type".query_as<Stranger>()?
+    sql"SELECT DISTINCT subscriber_id, event_type FROM ${open_rows()} AND status IN ('PUBLISHED', 'PROCESSING', 'FAILED', 'RESUBMITTED') AND NOT ${ours(known)} ORDER BY subscriber_id, event_type".query_as<Stranger>()?
 }
 
 /// Fails if the publications cannot be read.
-pub fn check_log() needs { sql.Db } fails { sql.Error } { let _ = sql.scalar<i64>("SELECT count(*) FROM event_publication WHERE status = 'none'", [])? }
+pub fn check_log() needs { sql.Db } fails { sql.Error } { let _ = sql"SELECT count(*) FROM ${open_rows()} AND status = 'none'".scalar<i64>()? }

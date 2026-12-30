@@ -941,3 +941,39 @@ fn mandatory() -> str needs { Env } fails { sql.Error } {
     }
     "${out}publications=${n("SELECT count(*) FROM event_publication")?}"
 }
+
+// The queries of the library.
+
+/// Notes what the library asks. Provided above the transaction layer, so it sees the worker too.
+pub layer Watched: sql.Db needs { sql.Db, Notes } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if s.starts_with("SELECT") && s.contains("event_publication") && s != DONE {
+            if s.contains("status IN ('PUBLISHED', 'RESUBMITTED')") { Notes.add("search") }
+            if s.contains("SELECT DISTINCT") { Notes.add("look") }
+            // SQLite reads the whole table unless the query names the index, and fails if it cannot use the one that is named.
+            if !s.contains("INDEXED BY event_publication_") { Notes.add("no index") }
+        }
+        sql.Db.run(scope, kind, s, params, stmt_id)?
+    }
+    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(scope, ops)? }
+    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { sql.Db.run_savepoint(id, op, seq)? }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(id: u64) fails { sql.Error } { sql.Db.commit(id)? }
+    fn rollback(id: u64) fails { sql.Error } { sql.Db.rollback(id)? }
+}
+const DONE: str = "SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'"
+/// Nothing fails, so the worker searches the table once and then only looks for retries, at its own pace.
+pub fn watched() -> str needs { events.DeliveryNeeds, Notes } fails { sql.Error, events.ListenerFailed } {
+    sql.exec_script(if sql.Db.dialect() is .Sqlite { events.SCHEMA_SQLITE } else { events.SCHEMA_PG })?
+    tag_rows(0, 1, "PUBLISHED", 0)?
+    events.with_delivery(.{ recover_every: std.time.millis(100), stale_after: std.time.millis(10), delete_completed_after: .Some(std.time.seconds(3600)) }) { _worker =>
+        until(DONE, 1)
+        std.tasks.sleep(std.time.millis(500)) ?? ()
+    }?
+    let _ = events.abandoned()?
+    let log = Notes.all()
+    let looks = times(log, "[look]")
+    "completed=${n(DONE)?} searches=${times(log, "[search]")} looks=${if looks >= 2 && looks < 12 { "some" } else { "$looks" }} without_index=${if sql.Db.dialect() is .Sqlite { times(log, "[no index]") } else { 0 }}"
+}

@@ -60,7 +60,7 @@ pub struct Publication {
 }
 /// The publications given up, the one that failed first at the top.
 pub fn abandoned(limit: u64 = 100) -> Vec<Publication> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT * FROM event_publication WHERE status = 'ABANDONED' ORDER BY last_failure_date, id LIMIT ${limit.to_i64()}".query_as<Publication>()?
+    sql"SELECT * FROM ${internal.open_rows()} AND status = 'ABANDONED' ORDER BY last_failure_date, id LIMIT ${limit.to_i64()}".query_as<Publication>()?
 }
 /// Delivers an abandoned publication again, with a new set of attempts and the same `event_id`. The worker starts when
 /// the transaction commits. Takes the `id` of the publication. False when it is not abandoned, or does not exist.

@@ -308,3 +308,11 @@ test "pg: the connection is lost during the commit" {
     }
 }
 fn ordering() -> str needs { sql.Db, tx.Manager, events.Publisher } { try { order.in_tx(7)?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "$e" } }
+@tag("postgres")
+test "pg: what the library asks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let db = "transfusion_test_watched"
+        new_db(db)?
+        provide { tx.pg.Open(tx.pg.config(server(db))?), Notes.Memory, LogToNotes, Watched, events.Live, on_tag.Listener } { assert watched()? == "completed=1 searches=1 looks=some without_index=0" }
+    }
+}
