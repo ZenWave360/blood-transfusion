@@ -132,7 +132,7 @@ Unique constraint: `(event_id, subscriber_id)`.
 ### Claims, Leases and Unknown Listeners
 
 - An expired lease counts as a failed attempt, so a listener that always traps ends as `ABANDONED`. A stale `PUBLISHED` row does not count as an attempt.
-- An instance claims only the listeners it knows. It does not claim rows with an unknown listener or mark them stale or failed. It reports them.
+- An instance claims a row only if it knows its listener and that listener takes its event type. It does not claim other rows, or mark them stale or failed. It reports them.
 - The token check protects listeners that run in a transaction. For a listener outside one, a stale attempt can still repeat its external effect.
 
 ### Transactional Lifecycle

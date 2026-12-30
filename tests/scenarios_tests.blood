@@ -61,6 +61,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "retrying while delivering" => second_chance_now()?
         "a nested rollback that fails" => not_undone()?
         "a caught conflict" => conflicts()?
+        "publications of other applications" => not_ours()?
         _ => "no such scenario"
     }
 }
@@ -121,6 +122,7 @@ pub fn expected(name: str) -> str {
         "retrying while delivering" => "COMPLETED attempts=1 tries=2"
         "a nested rollback that fails" => "caught=boom write=sql Error.Transaction read=sql Error.Transaction publish=sql Error.Transaction nested=sql Error.Transaction note=no commit=sql Error.Transaction orders=0 audit=0 notes= left=0 $USABLE"
         "a caught conflict" => "boom orders=0 stock=100 audit=0 publications=0"
+        "publications of other applications" => "ABANDONED/3 FAILED/1 PROCESSING/1 PUBLISHED/0 RESUBMITTED/0 delivered=1 shipments=0 failed=0 nobody=1 ship=1"
         _ => "?"
     }
 }
@@ -424,8 +426,8 @@ fn during() -> str needs { Env, Nap } fails { sql.Error } {
 
 /// The only publication: `ship` for order 1.
 fn only_id() -> str needs { sql.Db } fails { sql.Error } { sql"SELECT * FROM event_publication".query_as<events.Publication>()?[0].id.clone() }
-fn claimed(id: str) -> Option<events.internal.Claim> needs { sql.Db, tx.Manager } fails { sql.Error } { events.internal.claim.in_tx(id, std.time.seconds(60))? }
-fn claims(id: str) -> Vec<events.internal.Claim> needs { sql.Db, tx.Manager } {
+fn claimed(id: str) -> Option<events.internal.Claim> needs { sql.Db, tx.Manager, events.internal.Listeners, events.internal.UpperListeners } fails { sql.Error } { events.internal.claim.in_tx(id, events.internal.known(), .{})? }
+fn claims(id: str) -> Vec<events.internal.Claim> needs { sql.Db, tx.Manager, events.internal.Listeners, events.internal.UpperListeners } {
     let got: Vec<events.internal.Claim> = []
     for _ in 0..5 { match try { claimed(id)? } catch { _ => .None } { .Some(c) => got.push(c), .None => () } }
     got
@@ -561,7 +563,8 @@ fn recovering() -> str needs { Env } fails { sql.Error } {
 fn tried(listener: str) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT completion_attempts FROM event_publication WHERE subscriber_id = $listener".scalar<i64>()? }
 fn interrupted(listener: str, attempts: i64, lease_until: str) needs { sql.Db } fails { sql.Error } {
     let id = "00000000-0000-4000-8000-00000000001$attempts"
-    sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, lease_until, attempt_token) VALUES('$id', '$id', '$listener', 'library_tests.Tagged', '{\"tag\":\"x\"}', 'PROCESSING', $attempts, $lease_until, $lease_until, '$id')")?
+    let kind = if listener == "library_tests.shake" { "library_tests.Shaky" } else { "library_tests.Tagged" }
+    sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, lease_until, attempt_token) VALUES('$id', '$id', '$listener', '$kind', '{\"tag\":\"x\"}', 'PROCESSING', $attempts, $lease_until, $lease_until, '$id')")?
 }
 
 // Listeners without a transaction.
@@ -726,3 +729,31 @@ fn conflicts() -> str needs { Env } fails { sql.Error } {
     let r = try { conflicting.in_tx()?; "ok" } catch { Boom {} => "boom", e => "sql $e" }
     "$r ${state()?}"
 }
+
+// Publications this application cannot deliver.
+
+/// One of an unknown listener, retried by hand, and one of `ship` in every state, with the event type it had in another version.
+/// The worker also receives the id of each one, and may not touch them. It reports each listener once, however often it looks.
+fn not_ours() -> str needs { Env } fails { sql.Error } {
+    let at = if sql.Db.dialect() is .Sqlite { "0" } else { "now() - interval '1 hour'" }
+    let ids: Vec<str> = []
+    for r in [("nobody", "ABANDONED", 3u64), ("library_tests.ship", "PUBLISHED", 0), ("library_tests.ship", "FAILED", 1), ("library_tests.ship", "PROCESSING", 1), ("library_tests.ship", "ABANDONED", 3)] {
+        let id = "00000000-0000-4000-8000-00000000002${ids.len()}"
+        sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, next_attempt_at, lease_until, attempt_token) VALUES('$id', '$id', '${r.0}', 'old.Order', '{\"id\":7,\"qty\":1}', '${r.1}', ${r.2}, $at, $at, $at, '$id')")?
+        ids.push(id)
+    }
+    events.with_delivery(.{ recover_every: std.time.millis(100), stale_after: std.time.millis(100) }) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        // The search at the start is over.
+        std.tasks.sleep(std.time.millis(150)) ?? ()
+        let _ = events.retry_abandoned.in_tx(ids[0])?
+        events.internal.Inbox.add(ids)
+        try { tagged.in_tx("x")? } catch { _ => () }
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
+        std.tasks.sleep(std.time.millis(250)) ?? ()
+    } }?
+    let out = ""
+    for p in sql"SELECT * FROM event_publication WHERE event_type = 'old.Order' ORDER BY status".query_as<events.Publication>()? { out.push("${p.status}/${p.completion_attempts} ") }
+    let log = Notes.all()
+    "${out}delivered=${n("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")?} shipments=${n("SELECT count(*) FROM shipments")?} failed=${n("SELECT count(*) FROM event_publication WHERE last_error IS NOT NULL")?} nobody=${times(log, "for nobody of old.Order, but this application does not have that listener")} ship=${times(log, "for library_tests.ship of old.Order, but that listener takes another event type")}"
+}
+fn times(text: str, what: str) -> u64 { (text.len() - text.replace(what, "").len()) / what.len() }

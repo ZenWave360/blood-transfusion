@@ -159,7 +159,7 @@ One row per event and `AfterCommit` listener, written in the publishing transact
 - **Failure.** The next attempt waits 10 s, then twice as long each time. The last failure sets `ABANDONED` at once, and logs it as an error.
 - **Retry by hand.** `events.retry_abandoned` sets the attempts back to 0, so the listener has all of them again and `events.Delivery.attempt()` restarts at 1. The row and its `event_id` are the same. `last_error` stays until the next failure. The worker is told at the commit.
 - **Trap.** A trap, such as an index out of range, ends the process and cannot be caught. The lease expires, which counts as a failed attempt. The row becomes `FAILED`, and after a configured maximum of attempts it becomes `ABANDONED`. One bad event cannot crash the application forever.
-- **Unknown listener.** An instance claims only the listeners it knows. It leaves other rows untouched and logs each unknown listener once.
+- **Unknown listener or event type.** An instance claims a row only if it has its listener and that listener takes its event type. The claim itself checks it, also for a retry by hand. Other rows stay untouched and use no attempts. Each pair of listener and type is logged once, at the start or within `recover_every`.
 - **Cancellation.** If the caller of `with_delivery` is cancelled, the listener it interrupts becomes `FAILED` with `events.Cancelled`, due at once. The attempt still counts (accepted for v0.1), so an application cancelled again and again during the same listener can abandon it.
 - **Delivery** is at least once, so listeners must tolerate repetition of external effects.
 
@@ -233,7 +233,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] `COMPLETED` rows are kept, or deleted after the configured age. Rows in other statuses are never deleted.
 - [x] The after-commit signal behaves as section 6 says, for `in_tx` and for the dispatcher's own transaction.
 - [x] A row with an undecodable payload ends as `FAILED` with the bus code.
-- [x] A row with an unknown listener is not claimed or changed, and is reported.
+- [x] A row with an unknown listener, or with an event type that its listener does not take, is not claimed or changed, and is reported.
 - [x] With no failures, delivery runs no periodic query for committed events.
 - [x] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
 - [x] A `PUBLISHED` row is delivered after closing and reopening the application.
@@ -275,7 +275,7 @@ Not done: CI (milestone 5).
 - A deriver sees its target and what the target reaches, not the whole program.
 - `provide` inside a `quote` is not built yet. `lib/tx/tx.blood` builds those nodes by hand.
 - A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
-- The event and listener names are stored. Renaming either breaks its unfinished rows.
+- The event and listener names are stored. After renaming either, or changing the event type of a listener, its unfinished rows are left untouched and reported. Finish them first, or update the table.
 - **A lease is not renewed (accepted for v0.1).** A listener that always takes longer than `lease` never completes, and is abandoned. With `AfterCommit` its work is undone each time. With `AfterCommitWithoutTx` it stays, and another attempt can start while the first one still runs. Set `lease` above the slowest listener.
 - **One worker per process (accepted for v0.1).** A slow listener delays the others of that process, also the `Independent` ones. On PostgreSQL, more processes share the work.
 - **Order is not guaranteed.** A retried event is delivered after later ones, and two instances deliver at the same time.

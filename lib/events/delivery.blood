@@ -145,19 +145,18 @@ fn attempt_without_tx(c: Claim, upper: Vec<Subscription>) needs { sql.Db, UpperL
 @derive(tx.Transactional)
 fn complete_alone(c: Claim) -> bool needs { sql.Db } fails { sql.Error } { complete(c)? }
 
-/// The after-commit listeners of this application. Only their publications are claimed.
-pub fn known() -> Vec<str> needs { Listeners, UpperListeners } {
+/// The after-commit listeners of this application. Only their publications, with the event type of each one, are claimed.
+pub fn known() -> Vec<Subscription> needs { Listeners, UpperListeners } {
     let subs: Vec<Subscription> = []
     Listeners.subscriptions(EVERY_KIND, mut subs)
-    let out: Vec<str> = []
-    for s in subs { if s.phase is .AfterCommit { out.push(s.listener.clone()) } }
-    for s in upper_after_commit() { out.push(s.listener.clone()) }
-    out
+    subs.retain({ s => s.phase is .AfterCommit })
+    for s in upper_after_commit() { subs.push(s.clone()) }
+    subs
 }
 
 /// Claims one publication, runs its listener and records how it ended. Returns when to try again, if it failed.
-priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
-    let c = match claim.in_tx(id, options.lease)? { .Some(c) => c, .None => return .None }
+priv fn deliver(id: str, mine: Vec<Subscription>, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+    let c = match claim.in_tx(id, mine, options)? { .Some(c) => c, .None => return .None }
     let upper = upper_after_commit()
     let without_tx = upper.any({ s => s.listener == c.subscriber_id })
     let error = try { if without_tx { attempt_without_tx(c, upper)? } else { attempt.in_tx(c, upper)? }; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
@@ -178,8 +177,9 @@ priv fn log_abandoned(a: Abandoned) needs { std.Log } {
 
 /// Delivers the waiting publications of this moment and returns how many there were. For tests.
 pub fn deliver_pending() -> u64 needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
-    let ids = waiting(known(), 1000)?
-    for id in ids { let _ = deliver(id, .{}, { => false })? }
+    let mine = known()
+    let ids = waiting(mine, 1000)?
+    for id in ids { let _ = deliver(id, mine, .{}, { => false })? }
     ids.len()
 }
 
@@ -213,7 +213,7 @@ priv fn after(d: std.time.Duration) -> u64 needs { std.sys.Clock } { std.sys.Clo
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
 pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {
     let mine = known()
-    let reported: Vec<str> = []
+    let reported: Vec<Stranger> = []
     let last = ""
     let todo: Vec<str> = []
     let at: u64 = 0
@@ -228,7 +228,7 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
         let problem = try {
             if at < todo.len() {
                 at += 1
-                if deliver(todo[at - 1], options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
+                if deliver(todo[at - 1], mine, options, { => cancelled.is_cancelled() })? is .Some(retry) { look_at = std.num.min<u64>(look_at, after(retry)) }
             } else {
                 let (ids, missed) = Inbox.take()
                 if missed { search = true }
@@ -270,12 +270,13 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
         for s in independent(e.kind) { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
     }
 }
-/// Each unknown listener is logged once.
-priv fn report_unknown(known: [str], mut reported: Vec<str>) needs { sql.Db, std.Log } fails { sql.Error } {
-    for listener in unknown(known)? {
-        if !reported.contains(listener) {
-            std.Log.warn("there are publications for $listener, which this application does not have: they are left untouched")
-            reported.push(listener.clone())
+/// Each pair of listener and event type is logged once.
+priv fn report_unknown(known: [Subscription], mut reported: Vec<Stranger>) needs { sql.Db, std.Log } fails { sql.Error } {
+    for s in unknown(known)? {
+        if !reported.contains(s) {
+            let why = if known.any({ k => k.listener == s.subscriber_id }) { "that listener takes another event type" } else { "this application does not have that listener" }
+            std.Log.warn("there are publications for ${s.subscriber_id} of ${s.event_type}, but $why: they are left untouched")
+            reported.push(s.clone())
         }
     }
 }

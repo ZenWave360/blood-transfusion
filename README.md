@@ -192,7 +192,7 @@ Si el error aparece en un listener `Independent`, llega al log como `independent
 - **Entrega al menos una vez.** El trabajo del listener y su cambio de estado van en la misma transacción, pero un efecto externo puede repetirse.
 - **Una tarea hija no se une a la transacción.** Si abre su propio `in_tx`, hace commit por su cuenta. Puede no ver los cambios aún sin confirmar.
 - **`exec_script` no se comprueba** fuera de una transacción.
-- **El nombre del tipo del evento queda guardado**, así que renombrarlo rompe las filas pendientes.
+- **Los nombres del listener y del tipo del evento quedan guardados.** Si cambias uno, sus filas pendientes no se entregan: quedan intactas y se avisa en el log.
 
 ## Licencia
 

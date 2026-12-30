@@ -31,11 +31,21 @@ priv fn register(event_id: str, listener: str, e: Envelope) -> Inserted needs { 
 @derive(sql.Row)
 pub struct Claim { pub id: str, pub event_id: str, pub subscriber_id: str, pub event_type: str, pub serialized_event: str, pub completion_attempts: i64, pub attempt_token: str }
 
-/// Takes a publication, or nothing when another attempt has it or already ended it. The attempt is counted and
-/// committed before the listener runs, so a listener that kills the process still uses up an attempt.
+/// The publications this application can deliver: those of a listener that it has, with the event type which that listener takes.
+priv fn ours(known: [Subscription]) -> sql.Query {
+    if known.len() == 0 { return sql.frag("1 = 0") }
+    let any = pair(known[0])
+    for i in 1..known.len() { any = sql"$any OR ${pair(known[i])}" }
+    sql"($any)"
+}
+priv fn pair(s: Subscription) -> sql.Query { sql"(subscriber_id, event_type) = ${sql.list([s.listener.clone(), s.kind.clone()])}" }
+
+/// Takes a publication, or nothing when it is not ours, or another attempt has it or already ended it. The attempt is counted
+/// and committed before the listener runs, so a listener that kills the process still uses up an attempt.
 @derive(tx.Transactional)
-pub fn claim(id: str, lease: std.time.Duration) -> Option<Claim> needs { sql.Db } fails { sql.Error } {
-    sql"UPDATE event_publication SET status = 'PROCESSING', completion_attempts = completion_attempts + 1, processing_started_at = ${now()}, lease_until = ${from_now(lease)}, attempt_token = ${new_id()} WHERE id = $id AND status IN ('PUBLISHED', 'RESUBMITTED') RETURNING id, event_id, subscriber_id, event_type, serialized_event, completion_attempts, attempt_token".returning_opt<Claim>()?
+pub fn claim(id: str, known: Vec<Subscription>, options: events.DeliveryOptions) -> Option<Claim> needs { sql.Db } fails { sql.Error } {
+    // Many ids can come at once. The text is always the same in one application, so it is prepared once.
+    sql"UPDATE event_publication SET status = 'PROCESSING', completion_attempts = completion_attempts + 1, processing_started_at = ${now()}, lease_until = ${from_now(options.lease)}, attempt_token = ${new_id()} WHERE id = $id AND status IN ('PUBLISHED', 'RESUBMITTED') AND ${ours(known)} RETURNING id, event_id, subscriber_id, event_type, serialized_event, completion_attempts, attempt_token".with_prepare(.Always).returning_opt<Claim>()?
 }
 /// False when the claim was lost: the lease ran out and the publication went on without this attempt.
 pub fn complete(c: Claim) -> bool needs { sql.Db } fails { sql.Error } {
@@ -77,9 +87,9 @@ pub struct Recovered { pub ids: Vec<str>, pub abandoned: Vec<Abandoned> }
 /// Takes up what was interrupted, schedules the failed publications whose time has come, and gives up on those that
 /// used all their attempts. An expired lease was a failed attempt: its process died, or its listener takes too long.
 @derive(tx.Transactional)
-pub fn recover(known: [str], options: events.DeliveryOptions, limit: i64) -> Recovered needs { sql.Db } fails { sql.Error } {
+pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit: i64) -> Recovered needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return Recovered { ids: [], abandoned: [] } }
-    let ours = sql"subscriber_id IN ${sql.list(known)}"
+    let ours = ours(known)
     for e in sql"SELECT id, attempt_token, completion_attempts FROM event_publication WHERE status = 'PROCESSING' AND lease_until <= ${now()} AND $ours ORDER BY lease_until LIMIT $limit ${skip_locked()}".query_as<Expired>()? {
         // The last attempt also becomes FAILED, so that it is abandoned, and reported, just below.
         let _ = end_attempt(e.id, e.attempt_token, "events.LeaseExpired", .Some(retry_after(e.completion_attempts, options) ?? std.time.millis(0)))?
@@ -104,10 +114,10 @@ pub fn delete_completed(age: std.time.Duration, limit: i64) -> bool needs { sql.
 /// Another application instance may be looking at the same time. SQLite has one writer.
 priv fn skip_locked() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("") } else { sql.frag("FOR UPDATE SKIP LOCKED") } }
 /// Milliseconds until the next retry is due or the next lease ends, if there is any.
-pub fn next_due(known: [str]) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+pub fn next_due(known: [Subscription]) -> Option<i64> needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return .None }
     let first = if on_sqlite() { sql"min(COALESCE(next_attempt_at, lease_until)) - ${now()}" } else { sql"ceil(extract(epoch FROM min(COALESCE(next_attempt_at, lease_until)) - ${now()}) * 1000)::bigint" }
-    sql"SELECT $first FROM event_publication WHERE status IN ('FAILED', 'PROCESSING') AND subscriber_id IN ${sql.list(known)}".scalar<Option<i64>>()?
+    sql"SELECT $first FROM event_publication WHERE status IN ('FAILED', 'PROCESSING') AND ${ours(known)}".scalar<Option<i64>>()?
 }
 
 @derive(sql.Row)
@@ -118,14 +128,16 @@ priv fn found(q: sql.Query) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     out
 }
 /// The oldest publications that nobody has attempted since they were stored or scheduled again.
-pub fn waiting(known: [str], limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+pub fn waiting(known: [Subscription], limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return [] }
-    found(sql"SELECT id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'RESUBMITTED') AND subscriber_id IN ${sql.list(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
+    found(sql"SELECT id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'RESUBMITTED') AND ${ours(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
 }
-/// Listeners with unfinished publications that this application does not have.
-pub fn unknown(known: [str]) -> Vec<str> needs { sql.Db } fails { sql.Error } {
-    let others = if known.len() == 0 { sql.frag("1 = 1") } else { sql"subscriber_id NOT IN ${sql.list(known)}" }
-    found(sql"SELECT DISTINCT subscriber_id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'PROCESSING', 'FAILED', 'RESUBMITTED') AND $others ORDER BY subscriber_id")?
+/// A listener and an event type of unfinished publications.
+@derive(sql.Row, Eq)
+pub struct Stranger { pub subscriber_id: str, pub event_type: str }
+/// Those that this application cannot deliver: it does not have the listener, or that listener takes another event type.
+pub fn unknown(known: [Subscription]) -> Vec<Stranger> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT DISTINCT subscriber_id, event_type FROM event_publication WHERE status IN ('PUBLISHED', 'PROCESSING', 'FAILED', 'RESUBMITTED') AND NOT ${ours(known)} ORDER BY subscriber_id, event_type".query_as<Stranger>()?
 }
 
 /// Fails if the publications cannot be read.

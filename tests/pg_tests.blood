@@ -224,3 +224,5 @@ test "pg: retrying while delivering" { provide { std.sys.Host, std.tasks.PoolTas
 test "pg: a nested rollback that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a nested rollback that fails", "transfusion_test_a_nested_rollback_that_fails", "")? == expected("a nested rollback that fails") } }
 @tag("postgres")
 test "pg: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught conflict", "transfusion_test_a_caught_conflict", "")? == expected("a caught conflict") } }
+@tag("postgres")
+test "pg: publications of other applications" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publications of other applications", "transfusion_test_publications_of_other_applications", "")? == expected("publications of other applications") } }
