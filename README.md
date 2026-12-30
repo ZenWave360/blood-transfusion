@@ -194,6 +194,7 @@ Si el error aparece en un listener `Independent`, llega al log como `independent
 - **Un listener que no está en el bundle compila y no se ejecuta.** Ni `blood check` ni `blood lint` lo detectan. Lo detecta `./check_listeners.sh app.main`, que falla con su nombre, su módulo y el motivo. **No demuestra que los demás se ejecuten:** el compilador dice qué función provee cada listener, no qué código corre dentro de ese `provide`. Si es otro código, el listener no recibe nada y el script no lo ve. Hay que ejecutarlo aparte, por ejemplo en CI. En Windows, desde Git Bash.
 - **Un listener desplegado después no recibe los eventos anteriores.** Las filas se crean al publicar, solo para los listeners que existen en ese momento.
 - **Publicar un evento que nadie escucha funciona,** pero deja un aviso en el log, una vez por tipo de evento.
+- **Si la conexión se pierde durante el `COMMIT`, no se sabe si se guardó.** `in_tx` falla con `sql.Error.Connection`, pero la transacción puede estar confirmada y sus eventos se entregarán. Repetir la operación puede duplicarla. Usa una clave única que elija quien llama, o compruébalo antes de repetir.
 - **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
 - **La reserva no se renueva.** Un listener que siempre tarda más que `lease` no termina nunca: su trabajo se deshace y acaba abandonado. Pon `lease` por encima del listener más lento.
 - **Hay un worker por proceso,** así que un listener lento retrasa a los demás de ese proceso.

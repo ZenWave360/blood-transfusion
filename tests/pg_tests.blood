@@ -251,3 +251,52 @@ test "pg: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTa
 test "pg: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts_again", true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 @tag("postgres")
 test "pg: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an event without listeners", "transfusion_test_an_event_without_listeners", "")? == expected("an event without listeners") } }
+/// The server commits, and its answer to COMMIT gets lost with the connection.
+layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let got: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(fd, mut got, max_bytes)?
+        let bs: [u8] = got
+        let answer: [u8] = "COMMIT"
+        for i in 0..n { if i + 6 <= n && bs[i..i + 6] == answer { fail std.sys.io_of(std.os.ECONNRESET, "") } }
+        into.push_bytes(bs)
+        n
+    }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.close(move fd)? }
+    fn socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.socket(family, kind)? }
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.listen(addr, options)? }
+    fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.accept(listener)? }
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.accept_nonblocking(listener)? }
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { std.sys.Net.connect(addr, timeout)? }
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { std.sys.Net.connect_start(addr)? }
+    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.connect_finish(fd)? }
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } { std.sys.Net.set_nonblocking(fd, on)? }
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } { std.sys.Net.local_port(fd)? }
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { std.sys.Net.send(fd, bytes)? }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } { std.sys.Net.send_from(fd, tx, from)? }
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_vectored2(fd, a, b)? }
+    fn try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, len: u64) -> Option<u64> fails { std.sys.IoError } { std.sys.Net.try_sendfile_os(fd, file, offset, len)? }
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { std.sys.Net.readable(fd)? }
+    fn shutdown_write(fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Net.shutdown_write(fd)? }
+    fn bind(fd: std.os.Fd, addr: std.sys.SocketAddr) fails { std.sys.IoError } { std.sys.Net.bind(fd, addr)? }
+    fn send_to(fd: std.os.Fd, addr: std.sys.SocketAddr, bytes: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Net.send_to(fd, addr, bytes)? }
+    fn recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> std.sys.DatagramInfo fails { std.sys.IoError } { std.sys.Net.recv_from(fd, mut into, max)? }
+}
+/// The caller sees an error, the event is stored anyway, and doing it again stores it twice.
+@tag("postgres")
+test "pg: the connection is lost during the commit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+        let db = "transfusion_test_lost_commit"
+        new_db(db)?
+        provide { sql.pg.Open(tx.pg.config(server(db))?) } { sql.exec_script(events.SCHEMA_PG)?; sql.exec_script("CREATE TABLE kept(id BIGINT NOT NULL)")? }
+        let first = provide { LosesCommitReply, tx.pg.Open(tx.pg.config(server(db))?), events.Live, keep_order.Listener, events.Publisher.WithoutDelivery } { ordering() }
+        provide { tx.pg.Open(tx.pg.config(server(db))?), events.Live, keep_order.Listener } {
+            let stored = statuses()?
+            let again = provide { events.Publisher.WithoutDelivery } { ordering() }
+            events.with_delivery { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 2) }?
+            assert "$first$stored | $again kept=${n("SELECT count(*) FROM kept")?}" == "Error.Connection PUBLISHED: | ok kept=2"
+        }
+    }
+}
+fn ordering() -> str needs { sql.Db, tx.Manager, events.Publisher } { try { order.in_tx(7)?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "$e" } }
