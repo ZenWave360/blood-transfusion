@@ -51,6 +51,10 @@ priv fn end_attempt(id: str, token: str, error: str, retry: Option<std.time.Dura
     let status = if retry is .Some(_) { "FAILED" } else { "ABANDONED" }
     sql"UPDATE event_publication SET status = $status, last_failure_date = ${now()}, last_error = $error, next_attempt_at = $next, lease_until = NULL, attempt_token = NULL WHERE id = $id AND status = 'PROCESSING' AND attempt_token = $token".exec()? == 1
 }
+/// Schedules an abandoned publication, as if it had never been attempted. Its last error stays until the next one.
+pub fn reopen(id: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE event_publication SET status = 'RESUBMITTED', completion_attempts = 0, last_resubmission_date = ${now()} WHERE id = $id AND status = 'ABANDONED'".exec()? == 1
+}
 /// How long to wait after that many attempts, or nothing when there are no more.
 pub fn retry_after(attempts: i64, options: events.DeliveryOptions) -> Option<std.time.Duration> {
     if attempts >= options.max_attempts.to_i64() { return .None }

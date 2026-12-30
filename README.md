@@ -103,7 +103,7 @@ El deriver lee la firma (evento, `needs`, `fails`) y genera la capa `send_confir
 
 Cada evento guarda una fila por listener `AfterCommit`, en la misma transacción que lo publica. Tras el commit, el worker la reserva, ejecuta el listener y la marca `COMPLETED` en la transacción del listener.
 
-- **Si falla**, se reintenta a los 10 s, 20 s, 40 s... hasta 10 intentos. Después queda `ABANDONED` y se registra como error.
+- **Si falla**, se reintenta a los 10 s, 20 s, 40 s... hasta 10 intentos. Después queda `ABANDONED` y se registra como error. `events.abandoned()` lista esas filas, y `events.retry_abandoned.in_tx(id)` vuelve a intentar una, con todos sus intentos de nuevo y el mismo `event_id`.
 - **Si el proceso muere**, la fila se entrega al arrancar de nuevo, o en otra instancia. Si murió dentro del listener, hay que esperar a que venza su reserva, de 5 minutos.
 - **La entrega es al menos una vez.** Para que una llamada externa no se repita, el listener puede usar `events.Delivery.event_id()` como clave de idempotencia:
 

@@ -216,3 +216,7 @@ test "pg: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks } { asser
 test "pg: retention" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retention", "transfusion_test_retention", "")? == expected("retention") } }
 @tag("postgres")
 test "pg: an answer from outside is published" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an answer from outside is published", "transfusion_test_an_answer_from_outside_is_published", "")? == expected("an answer from outside is published") } }
+@tag("postgres")
+test "pg: retrying an abandoned publication" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retrying an abandoned publication", "transfusion_test_retrying_an_abandoned_publication", "")? == expected("retrying an abandoned publication") } }
+@tag("postgres")
+test "pg: retrying while delivering" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retrying while delivering", "transfusion_test_retrying_while_delivering", "")? == expected("retrying while delivering") } }

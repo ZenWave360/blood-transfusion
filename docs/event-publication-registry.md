@@ -85,6 +85,7 @@ stateDiagram-v2
     RESUBMITTED --> PROCESSING: Claim and dispatch
 
     FAILED --> ABANDONED: Abandon policy
+    ABANDONED --> RESUBMITTED: Retry by hand
 
     COMPLETED --> [*]
     ABANDONED --> [*]
@@ -229,6 +230,7 @@ flowchart TD
 - The last failed attempt sets `ABANDONED` directly, in the transaction that records the failure.
 - At startup, `PUBLISHED` and `RESUBMITTED` rows are claimed at once, without waiting to become stale.
 - A listener outside a transaction completes in a transaction of its own, after it.
+- `events.retry_abandoned` sets `completion_attempts` back to 0. The row keeps its `event_id`.
 - On SQLite, identifiers are text and times are UTC milliseconds.
 
 ### Verification Contract

@@ -57,6 +57,8 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "delivery data" => who_am_i()?
         "retention" => retention()?
         "an answer from outside is published" => answering()?
+        "retrying an abandoned publication" => second_chance()?
+        "retrying while delivering" => second_chance_now()?
         _ => "no such scenario"
     }
 }
@@ -113,6 +115,8 @@ pub fn expected(name: str) -> str {
         "delivery data" => "in_tx=1,2 alone=1 same_event=true other_event=true tag=true"
         "retention" => "kept=5 | COMPLETED/new PROCESSING/old FAILED/old ABANDONED/old"
         "an answer from outside is published" => "ask=COMPLETED/1x3,COMPLETED/2x2 book=2 tag_answer=COMPLETED/1x2 ask_again=COMPLETED/1x2 asked=7"
+        "retrying an abandoned publication" => "abandoned=1 ABANDONED:library_tests.Boom/2 undone=true/1 retried=true again=false missing=false abandoned=0 RESUBMITTED/0 | tries=2 after=COMPLETED:library_tests.Boom attempts=2 tries=4 same_event=true others=2"
+        "retrying while delivering" => "COMPLETED attempts=1 tries=2"
         _ => "?"
     }
 }
@@ -641,3 +645,42 @@ fn ends(listener: str) -> str needs { sql.Db } fails { sql.Error } {
 }
 @derive(sql.Row)
 priv struct Ending { status: str, attempts: i64, n: i64 }
+
+// Abandoned publications.
+
+/// Abandoned after two attempts, and good at the fourth. A retry that rolls back changes nothing.
+fn second_chance() -> str needs { Env } fails { sql.Error } {
+    let options: events.DeliveryOptions = .{ max_attempts: 2, first_retry: std.time.millis(20) }
+    let given_up = "SELECT count(*) FROM event_publication WHERE status = 'ABANDONED'"
+    events.with_delivery(options) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        try { shaky.in_tx(4)?; tagged.in_tx("x")? } catch { _ => () }
+        until(given_up, 1)
+    } }?
+    let list = events.abandoned()?
+    let p = list[0].clone()
+    let before = "abandoned=${list.len()} ${p.status}:${p.last_error ?? ""}/${p.completion_attempts}"
+    let undone = try { "${retry_and_fail.in_tx(p.id)?}" } catch { Boom {} => "true", e => "sql $e" }
+    let still = n(given_up)?
+    let retried = events.retry_abandoned.in_tx(p.id)?
+    let again = events.retry_abandoned.in_tx(p.id)?
+    let missing = events.retry_abandoned.in_tx("00000000-0000-4000-8000-000000000000")?
+    let row = shaken()?
+    let now = "abandoned=${events.abandoned()?.len()} ${row.status}/${row.completion_attempts} | tries=${tries()}"
+    events.with_delivery(options) { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 2) }?
+    let end = shaken()?
+    "$before undone=$undone/$still retried=$retried again=$again missing=$missing $now after=${end.status}:${end.last_error ?? ""} attempts=${end.completion_attempts} tries=${tries()} same_event=${end.event_id == p.event_id && end.id == p.id} others=${n("SELECT count(*) FROM event_publication")?}"
+}
+fn shaken() -> events.Publication needs { sql.Db } fails { sql.Error } { sql"SELECT * FROM event_publication WHERE subscriber_id = 'library_tests.shake'".query_as<events.Publication>()?[0].clone() }
+@derive(tx.Transactional)
+fn retry_and_fail(id: str) -> bool needs { sql.Db, tx.Current } fails { sql.Error, Boom } { if events.retry_abandoned(id)? { fail Boom {} }; false }
+/// The retry reaches a worker that is already running, without waiting for the next recovery.
+fn second_chance_now() -> str needs { Env } fails { sql.Error } {
+    events.with_delivery(.{ max_attempts: 1 }) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        try { shaky.in_tx(2)? } catch { _ => () }
+        until("SELECT count(*) FROM event_publication WHERE status = 'ABANDONED'", 1)
+        let _ = events.retry_abandoned.in_tx(shaken()?.id)?
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
+    } }?
+    let end = shaken()?
+    "${end.status} attempts=${end.completion_attempts} tries=${tries()}"
+}

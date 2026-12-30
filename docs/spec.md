@@ -120,6 +120,8 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
 | `stale_after` | 5 min | Only for rows of an instance that died and did not come back. A restart does not wait for it |
 | `delete_completed_after` | never | Deleting data must be a decision of the application |
 
+**Abandoned publications.** `events.abandoned(limit: 100)` lists them, with the `id`, the listener and the last error of each one, the oldest failure first. `events.retry_abandoned.in_tx(id)` delivers one again, and `events.retry_abandoned(id)` does it inside an open transaction. It returns false when that publication is not abandoned or does not exist.
+
 **`events.Publisher.WithoutDelivery`** is the opt-out, for tests and for processes that only publish. It replaces `with_delivery`. `AfterCommit` publications are stored, and another process must deliver them. Each `Independent` listener that does not run is logged as an error. If nothing receives the log, publishing fails with `events.WithoutDelivery` and the transaction rolls back.
 
 ## 4. Listener modes
@@ -149,12 +151,13 @@ One row per event and `AfterCommit` listener, written in the publishing transact
 | `COMPLETED` | the listener's writes and this status were committed together |
 | `FAILED` | the attempt failed, the payload could not be decoded, or the row became stale |
 | `RESUBMITTED` | scheduled again by the retry policy |
-| `ABANDONED` | given up; no automatic retry |
+| `ABANDONED` | given up; no automatic retry. `events.retry_abandoned` makes it `RESUBMITTED` |
 
 - **Clock.** Every time comes from the database, so instances with different clocks agree.
 - **Claim.** A separate transaction counts the attempt, sets the lease and a token, and commits before the listener runs.
 - **Completion.** By default the listener's transaction marks the row `COMPLETED` only if its token still matches. Otherwise it rolls back with `events.LostClaim`.
 - **Failure.** The next attempt waits 10 s, then twice as long each time. The last failure sets `ABANDONED` at once, and logs it as an error.
+- **Retry by hand.** `events.retry_abandoned` sets the attempts back to 0, so the listener has all of them again and `events.Delivery.attempt()` restarts at 1. The row and its `event_id` are the same. `last_error` stays until the next failure. The worker is told at the commit.
 - **Trap.** A trap, such as an index out of range, ends the process and cannot be caught. The lease expires, which counts as a failed attempt. The row becomes `FAILED`, and after a configured maximum of attempts it becomes `ABANDONED`. One bad event cannot crash the application forever.
 - **Unknown listener.** An instance claims only the listeners it knows. It leaves other rows untouched and logs each unknown listener once.
 - **Cancellation.** If the caller of `with_delivery` is cancelled, the listener it interrupts becomes `FAILED` with `events.Cancelled`, due at once. The attempt still counts (accepted for v0.1), so an application cancelled again and again during the same listener can abandon it.
@@ -233,6 +236,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
 - [x] A `PUBLISHED` row is delivered after closing and reopening the application.
 - [x] A listener that always traps ends as `ABANDONED` after the maximum.
+- [x] An abandoned row can be listed and retried, with a new set of attempts and the same `event_id`.
 - [x] An error of the `with_delivery` block stops the worker cleanly and reaches the caller unchanged.
 - [x] An application that publishes without `with_delivery` or the opt-out does not compile.
 - [x] With the opt-out, no `Independent` event is lost silently.
