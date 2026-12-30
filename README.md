@@ -1,55 +1,51 @@
-# Event bus en Blood: API de suscripción
+# Transfusion
 
-Prototipo comprobado con Blood 0.0.25, SQLite y PostgreSQL 16.3, en Linux x86-64. Repositorio de Blood leído en el commit `339c55a` (2026-12-28).
+Transactions and durable events for modular monoliths in [Blood](https://github.com/anomalyco/blood), on SQLite and PostgreSQL.
 
-```sh
-blood pkg lock && blood check
-blood test --skip-tag postgres    # sin servidor
-./test_pg.sh                      # arranca un PostgreSQL temporal en Docker
-sh crash_tests/run.sh             # mata procesos de verdad; con TRANSFUSION_PG_URL, también en PostgreSQL
-./tests/refused.sh                # usos incorrectos que no deben compilar
-./check_listeners.sh app.main crash_tests.main   # listeners que ningún programa provee
-./tests/check_listeners.sh        # prueba el script anterior
-blood run app.main
-```
+> **This is v0.1, and Blood itself is pre-alpha.** It is checked with Blood 0.0.25 only. A new version of Blood can break it, and the API can change. Do not trust it with data that you cannot lose. "Transfusion" is a working name.
 
-## Uso
+## The problem
+
+In a modular monolith, modules must react to each other without knowing each other. When an order is placed, the stock must go down, and a confirmation must be sent:
+
+- The stock must change **with** the order: both are stored, or neither.
+- The confirmation must go out only **after** the order is stored, and it must not get lost if the process dies in between.
+
+With Transfusion, `orders` publishes an event and does not know who listens. Each listener chooses how it runs. The events that must not get lost are stored in the same transaction as the order.
+
+## A short example
 
 ```blood
-// SQLite
-provide { std.sys.Host, std.tasks.PoolTasks, MiLog,
-          sql.sqlite.Open("app.db", .{}), tx.sqlite.Join,
-          events.Live, orders.Module, notify.Module } { serve()? }
+// orders
+@derive(std.Json, events.Event)
+pub struct OrderPlaced { pub id: i64, pub qty: i64 }
 
-// PostgreSQL
-provide { std.sys.Host, std.tasks.PoolTasks, MiLog,
-          tx.pg.Open(tx.pg.config(url)?),
-          events.Live, orders.Module, notify.Module } { serve()? }
-
-fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed, StartError } {
-    // Creates what is missing, on every start.
-    let _ = sql.migrate([
-        sql.Migration { version: 1, name: "events", up: events.SCHEMA_SQLITE },   // PostgreSQL: events.SCHEMA_PG
-        sql.Migration { version: 2, name: "orders", up: "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL)" },
-    ])?
-    events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
-        listen()?
-    } }?
+@derive(tx.Transactional)
+pub fn place(id: i64, qty: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES($id, $qty)".exec()?
+    events.publish(OrderPlaced { id, qty })?
 }
+
+// inventory: in the same transaction. If it fails, there is no order.
+@derive(events.InTransaction)
+pub fn reserve_stock(e: orders.OrderPlaced) needs { sql.Db } fails { OutOfStock, sql.Error } { ... }
+
+// notify: after the commit. If it fails, it is tried again.
+@derive(events.AfterCommit)
+pub fn send_confirmation(e: orders.OrderPlaced) needs { Mailer } fails { MailError } { ... }
+
+pub bundle Module = { Mailer.Live, send_confirmation.Listener }
 ```
 
-- `MiLog` es cualquier capa de `std.Log`.
-- **`sql.migrate` crea las tablas la primera vez y no hace nada en los demás arranques.** `events.SCHEMA_SQLITE` o `events.SCHEMA_PG` es una migración más de tu aplicación: elige su número y no cambies las ya aplicadas. Solo admite un proceso migrando a la vez. Si varias instancias arrancan juntas con la base de datos vacía, alguna puede fallar y hay que volver a arrancarla.
-- `with_delivery` entrega los eventos mientras dura el bloque. Si el bloque falla, el worker termina lo que tiene en curso y el error llega intacto.
-- **Al parar, un evento `Independent` que ya no se puede entregar queda en el log.** Si nadie recibe el log, `with_delivery` falla con `events.ListenerFailed` y el error `events.Stopped`.
-- **Si la aplicación publica y se olvida `with_delivery`, no compila.** Para tests, y para procesos que solo publican, se renuncia de forma explícita con `events.Publisher.WithoutDelivery`: las filas `AfterCommit` quedan guardadas para otro proceso, y cada listener `Independent` que no se ejecuta queda en el log. Si nadie recibe el log, publicar falla.
-- Las capas propias que publican van dentro del bloque, junto a `Publisher.WithDelivery`.
+`orders.place.in_tx(1, 4)?` runs `place` in a transaction. Each module exports its listeners in a bundle, and the application provides the bundles. The whole example is in [examples/shop](examples/shop): `blood run app.main`.
 
-### En un proyecto nuevo
+## Installation
 
-En un directorio vacío, guarda `package.blood` y `shop.blood`, y ejecuta `blood pkg lock && blood run`. Todos los paquetes de esta librería llevan el mismo `rev`.
+You need [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25). Save these two files in an empty directory, and run `blood pkg lock && blood run`.
 
-`package.blood` para SQLite:
+### SQLite
+
+`package.blood`:
 
 ```blood
 Package {
@@ -116,7 +112,11 @@ pub fn main() fails { sql.Error, events.ListenerFailed } {
 }
 ```
 
-`package.blood` para PostgreSQL:
+It prints `order 1 confirmed`. The next run prints `order 2 confirmed`.
+
+### PostgreSQL
+
+`package.blood`:
 
 ```blood
 Package {
@@ -138,7 +138,11 @@ Package {
 }
 ```
 
-En `shop.blood` cambian la migración, que usa `events.SCHEMA_PG`, y `main`:
+`shop.blood` is the same, with two changes:
+
+```blood
+        sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG },
+```
 
 ```blood
 pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed } {
@@ -148,56 +152,32 @@ pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed } {
 }
 ```
 
-## Idea
+### Notes
 
-Una capa que envuelve su propio servicio (`layer X: S needs { S }`) se encadena con las demás dentro de un `provide`. Cada listener es una de esas capas sobre `events.internal.Listeners`. La cadena de capas hace de registro, y el compilador comprueba las dependencias de cada listener.
+- **Use the same `rev` for all the packages of this library.** There is no release yet, so it is a commit.
+- **`sql.migrate` creates the tables on the first start, and does nothing on the next ones.** The table of the library is one more migration of your application: choose its number, and do not change it later. It allows one migrating process at a time. If several instances start together on an empty database, one can fail and must be started again.
+- **`with_delivery` delivers events while its block runs.** An application that publishes and forgets it does not compile. For tests, and for processes that only publish, use `events.Publisher.WithoutDelivery` instead.
+- **Provide a real `std.Log`.** The failures of `Independent` listeners only go there. A `main` that just declares `needs { std.Log }` compiles, and loses them.
+- **Run `check_listeners.sh` in your CI.** Copy it into your project. It fails when a listener is in no bundle that your program provides.
 
-## Alternativa A: solo lenguaje, un servicio por evento
+## Listeners
 
-Comprobada aparte. Vale para listeners síncronos. No necesita librería ni JSON.
+The derive on the function chooses the mode. `needs` and `fails` of the function are its real dependencies and errors, and the compiler checks them.
 
-```blood
-pub service OnOrderPlaced { fn on(e: OrderPlaced) fails { OutOfStock } }
-pub layer OnOrderPlaced.None: OnOrderPlaced { fn on(e: OrderPlaced) {} }
-
-pub layer ReserveStock: OnOrderPlaced needs { OnOrderPlaced, Stock } {
-    fn on(e: OrderPlaced) fails { OutOfStock } {
-        if !Stock.reserve(e.id, e.qty) { fail OutOfStock { id: e.id } }
-        OnOrderPlaced.on(e)?   // llama al siguiente; si se olvida, la cadena se corta
-    }
-}
-```
-
-En contra: hay que repetir la llamada al siguiente, el servicio del evento fija los errores de todos los listeners, y no hay identidad de listener para guardar un estado.
-
-## Alternativa B: `@derive` sobre la función (la de este prototipo)
-
-```blood
-@derive(events.AfterCommit)
-pub fn send_confirmation(e: orders.OrderPlaced) needs { Mailer } fails { MailError } {
-    Mailer.send("order ${e.id} confirmed")?
-}
-pub bundle Module = { Mailer.Fake, send_confirmation.Listener }
-```
-
-El deriver lee la firma (evento, `needs`, `fails`) y genera la capa `send_confirmation.Listener`.
-
-| Derive | Cuándo se ejecuta | Si falla |
+| Derive | Runs | If it fails |
 |---|---|---|
-| `events.InTransaction` | dentro de la transacción, el publicador espera | rollback |
-| `events.AfterCommit` | en el worker, tras el commit, en su propia transacción | se reintenta |
-| `events.AfterCommitWithoutTx` | igual, pero sin transacción abierta, para llamadas externas lentas | se reintenta |
-| `events.Independent` | en el worker, haya commit o rollback | se registra en `std.Log`, sin estado guardado |
+| `events.InTransaction` | in the publisher's transaction, and the publisher waits | the error reaches the publisher and rolls everything back |
+| `events.AfterCommit` | after the commit, in a transaction of its own | it is tried again |
+| `events.AfterCommitWithoutTx` | the same, with no transaction open, for slow external calls | it is tried again |
+| `events.Independent` | as soon as it can, also if the publisher rolls back | it is logged and lost |
 
-**Los fallos de un listener `Independent` se pierden si la aplicación no provee una capa de `std.Log`.** Un `main` que solo declara `needs { std.Log }` compila y usa una capa que lo descarta todo.
+**Retries.** A failed listener waits 10 s, 20 s, 40 s and so on, up to 10 attempts. Then its publication becomes `ABANDONED` and is logged as an error. `events.abandoned()` lists those, and `events.retry_abandoned.in_tx(id)?` tries one again. The first argument of `with_delivery` changes the times:
 
-### Entrega duradera
+```blood
+events.with_delivery(.{ max_attempts: 5, delete_completed_after: .Some(std.time.seconds(604800)) }) { worker => ... }?
+```
 
-Cada evento guarda una fila por listener `AfterCommit`, en la misma transacción que lo publica. Tras el commit, el worker la reserva, ejecuta el listener y la marca `COMPLETED` en la transacción del listener.
-
-- **Si falla**, se reintenta a los 10 s, 20 s, 40 s... hasta 10 intentos. Después queda `ABANDONED` y se registra como error. `events.abandoned()` lista esas filas, y `events.retry_abandoned.in_tx(id)` vuelve a intentar una, con todos sus intentos de nuevo y el mismo `event_id`.
-- **Si el proceso muere**, la fila se entrega al arrancar de nuevo, o en otra instancia. Si murió dentro del listener, hay que esperar a que venza su reserva, de 5 minutos.
-- **La entrega es al menos una vez.** Para que una llamada externa no se repita, el listener puede usar `events.Delivery.event_id()` como clave de idempotencia:
+**External calls.** A listener can run twice, for example when the process dies after the call. `events.Delivery` gives it an id that is the same in every attempt, to use as an idempotency key:
 
 ```blood
 @derive(events.AfterCommitWithoutTx)
@@ -206,87 +186,88 @@ pub fn charge(e: orders.OrderPlaced) needs { Payments, events.Delivery } fails {
 }
 ```
 
-Para escribir o publicar el resultado, ese listener llama a una función `in_tx`. Si el proceso muere entre la llamada y el `in_tx`, la llamada se repite. Si muere justo después, también se publica otra vez el resultado, así que conviene incluir en él el `event_id` recibido.
+To write or to publish the result, that listener calls an `in_tx` function.
 
-Los tiempos se cambian con el primer argumento de `with_delivery`, por ejemplo `events.with_delivery(.{ max_attempts: 5, delete_completed_after: .Some(std.time.seconds(604800)) }) { worker => ... }`. Por defecto las filas `COMPLETED` no se borran. Todos los valores y sus razones están en la [especificación](docs/spec.md).
+## Transactions
 
-## Alternativa C: un servicio de listeners por módulo (sin comprobar)
+`@derive(tx.Transactional)` writes `<name>.in_tx`. A success commits, and any typed error rolls back. Repositories and listeners join the open transaction, with nothing to pass around.
 
-Sería el estilo de `@derive(http.Api)`: un `service` con una operación por listener y el modo como atributo de cada operación. El módulo registraría una sola capa. A cambio, el código de cada listener queda separado de su declaración, en otra capa.
+- **One `in_tx` inside another is a savepoint.** If you catch its error, only its own work is undone.
+- **Every write needs `in_tx`.** Outside it you can only read. A write there fails with `sql.Error.Transaction` and stores nothing.
+- **`@derive(tx.ReadOnly)`** gives several reads the same snapshot, and refuses to write or publish.
 
-## Qué da cada parte
+## Guarantees
 
-| | |
-|---|---|
-| Blood hoy | `needs`/`fails`, capas encadenadas, `bundle`, `@derive` sobre funciones que genera capas, `sql.tx_write`, `sql.InTx`, `std.tasks` |
-| Librería (`lib/`, unas 1200 líneas) | los cuatro derives, el publicador, la tabla de publicaciones, la entrega y los estados |
-| Herramienta externa | listeners olvidados: `check_listeners.sh` pregunta al compilador qué función provee cada uno, sin saber para qué código |
-| Cambio en el compilador | que un deriver enumere los listeners de todo el programa: solo ve su propio destino y lo que este alcanza |
+They are tested on SQLite and on PostgreSQL. [The specification](docs/spec.md) has the details.
 
-El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una lista funciones con `needs`. El registro clásico `Map<Tipo, List<Handler>>` no se puede escribir.
+- An event is stored with the data of its transaction, or not at all.
+- A listener after the commit never runs for a transaction that rolled back.
+- A stored event is not lost, also after a crash: it is delivered at least once, or it ends as `ABANDONED`, where you can see it and retry it. `crash_tests` kills real processes to check it.
+- The writes of an `AfterCommit` listener, the events it publishes and its `COMPLETED` status are committed together, so they happen once.
+- With several processes on one PostgreSQL database, two of them do not complete the same publication.
+- A listener that always fails, or that always kills the process, is abandoned after the maximum of attempts. It does not stop the others.
+- New events and retries take turns, so neither starves the other.
+- With no failures, nothing polls the table for committed events.
 
-## Transacciones declarativas
+## Known limits
 
-`@derive(tx.Transactional)` sobre una función genera `<nombre>.in_tx`: abre la transacción, ejecuta la función y hace commit o rollback. Todo lo provisto encima de la capa que se une a la transacción (publicador, listeners, repositorios) participa en ella.
+- **At least once, not exactly once.** An external effect can happen twice. Use the idempotency key.
+- **A lost connection during `COMMIT` leaves the result unknown.** `in_tx` fails with `sql.Error.Connection`, but the transaction can be committed. Use a unique key chosen by the caller, or check before you repeat it.
+- **One worker per process.** A slow listener delays the others of that process.
+- **A lease is not renewed.** A listener that takes longer than `lease`, 5 minutes by default, does not complete. Set `lease` above your slowest listener.
+- **Order is not guaranteed.**
+- **A listener deployed later does not receive earlier events.**
+- **The names of the listener and of the event type are stored.** If you rename one, its unfinished rows stay untouched and are reported in the log.
+- **A forgotten listener compiles.** `check_listeners.sh` finds the ones that no program provides. It does not prove that the others run.
+- **A forked task does not join the transaction.** Its writes are refused, unless it opens its own `in_tx`.
+- **A trap cannot be caught.** An index out of range in a listener ends the process.
+- **SQLite has one writer.** While a transaction is open, also a read-only one, every other write waits. The rule that only `in_tx` writes is a check of the SQL text there; on PostgreSQL the server enforces it.
+- **On SQLite, do not drop or rename the indexes of the library.** Its queries name them.
 
-- Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`. Si el rollback anidado falla, toda la transacción queda inválida: lo que venga después falla con `sql.Error.Transaction` y no se guarda nada.
-- Cualquier error tipado hace rollback.
-- Publicar fuera de una transacción no compila.
+## Compared with Spring Modulith
 
-### Transacciones de solo lectura
+The idea comes from [Spring Modulith](https://docs.spring.io/spring-modulith/reference/events.html), compared here with its documentation for version 2.2.
 
-```blood
-@derive(tx.ReadOnly)
-fn report(id: i64) -> Report needs { sql.Db } fails { sql.Error } { ... }
+| | Spring Modulith 2.2 | Transfusion 0.1 |
+|---|---|---|
+| Transactions | `@Transactional`, joins the open one by default | `@derive(tx.Transactional)`, a nested one is a savepoint |
+| Listener in the publisher's transaction | `@EventListener` | `events.InTransaction` |
+| Listener after the commit | `@ApplicationModuleListener` | `events.AfterCommit` |
+| How listeners are found | by the framework, at startup | each module exports a bundle, and the application provides it |
+| A listener's missing dependency | found at startup | found by the compiler |
+| Statuses of a publication | `PUBLISHED`, `PROCESSING`, `COMPLETED`, `FAILED`, `RESUBMITTED`, `ABANDONED` | the same |
+| Retries | your code calls the API that resubmits | automatic, with growing waits |
+| Publications left by a crash | a staleness monitor and republishing at the start, both off by default | recovered by default, with leases |
+| Giving up | no limit by default; policies and a maximum can be set | after 10 attempts by default |
+| Completed publications | kept, deleted or archived | kept, or deleted after some time |
+| Databases | JDBC, JPA, MongoDB, Neo4j | SQLite, PostgreSQL |
+| Sending events to Kafka and other brokers | yes | no |
+| Checks of the module structure, documentation, test support | yes | no |
 
-report.in_tx(1)?
+Spring Modulith is mature and does much more. Transfusion only covers transactions and events.
+
+## Ideas for v0.2
+
+Not decided and not promised:
+
+- Several workers per process, so a slow listener does not delay the others.
+- Renewing the lease while a listener is still running.
+- Archiving completed publications in another table, instead of keeping or deleting them.
+
+## Development
+
+```sh
+blood check
+blood test --skip-tag postgres                   # no server needed
+./test_pg.sh                                     # starts a temporary PostgreSQL in Docker
+sh tests/refused.sh                              # wrong uses that must not compile
+sh crash_tests/run.sh                            # kills real processes; also on PostgreSQL with TRANSFUSION_PG_URL
+sh check_listeners.sh app.main crash_tests.main  # listeners that no program provides
+sh tests/check_listeners.sh                      # tests the script above
 ```
 
-Todas las lecturas ven la misma foto de los datos, aunque otra conexión confirme cambios en medio. No puede escribir ni publicar: si lo declara, no compila; si llega a través de un servicio, falla con `sql.Error.Transaction`. En PostgreSQL usa `REPEATABLE READ`. **En SQLite ocupa la única conexión de escritura mientras dura**, y las demás escrituras esperan. Para una sola consulta no compensa.
+On Windows, run the scripts in Git Bash. `lib/tx` and `lib/events` are the library, and `lib/tx_pg` is its PostgreSQL part. [docs/spec.md](docs/spec.md) says how it behaves and why, and [docs/event-publication-registry.md](docs/event-publication-registry.md) has the design of the stored publications.
 
-### Toda escritura necesita `in_tx`
-
-Fuera de `in_tx` solo se puede leer. Cualquier escritura falla con `sql.Error.Transaction` y no escribe nada:
-
-```blood
-fn rename(id: i64, name: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE customer SET name = $name WHERE id = $id".exec()?
-}
-
-rename(1, "Ana")?          // sql.Error.Transaction
-```
-
-Se arregla con el derive y llamando a `in_tx`:
-
-```blood
-@derive(tx.Transactional)
-fn rename(id: i64, name: str) needs { sql.Db } fails { sql.Error } { ... }
-
-rename.in_tx(1, "Ana")?
-```
-
-Si el error aparece en un listener `Independent`, llega al log como `independent listener orders.notify failed: sql.Error.Transaction`. El listener debe llamar a una función `in_tx`.
-
-- **PostgreSQL lo garantiza:** rechaza también `INSERT ... RETURNING`, un `WITH` que escribe y un `SELECT` que llama a una función que escribe.
-- **En SQLite es una comprobación del texto del SQL.** Rechaza varias sentencias en un mismo texto y lecturas poco comunes, como `EXPLAIN` o `PRAGMA`.
-- **`SELECT ... FOR UPDATE` necesita `in_tx`.**
-- **Crear el esquema al arrancar** funciona sin `in_tx`, con `sql.exec_script` o con `sql.migrate`.
-
-## Límites
-
-- **Un listener que no está en el bundle compila y no se ejecuta.** Ni `blood check` ni `blood lint` lo detectan. Lo detecta `./check_listeners.sh app.main`, que falla con su nombre, su módulo y el motivo. **No demuestra que los demás se ejecuten:** el compilador dice qué función provee cada listener, no qué código corre dentro de ese `provide`. Si es otro código, el listener no recibe nada y el script no lo ve. Hay que ejecutarlo aparte, por ejemplo en CI. En Windows, desde Git Bash.
-- **Un listener desplegado después no recibe los eventos anteriores.** Las filas se crean al publicar, solo para los listeners que existen en ese momento.
-- **Publicar un evento que nadie escucha funciona,** pero deja un aviso en el log, una vez por tipo de evento.
-- **Si la conexión se pierde durante el `COMMIT`, no se sabe si se guardó.** `in_tx` falla con `sql.Error.Connection`, pero la transacción puede estar confirmada y sus eventos se entregarán. Repetir la operación puede duplicarla. Usa una clave única que elija quien llama, o compruébalo antes de repetir.
-- **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
-- **La reserva no se renueva.** Un listener que siempre tarda más que `lease` no termina nunca: su trabajo se deshace y acaba abandonado. Pon `lease` por encima del listener más lento.
-- **Hay un worker por proceso,** así que un listener lento retrasa a los demás de ese proceso.
-- **Si se cancela desde fuera el bloque de `with_delivery`,** el listener interrumpido se reintenta, pero ese intento cuenta.
-- **Entrega al menos una vez.** El trabajo del listener y su cambio de estado van en la misma transacción, pero un efecto externo puede repetirse.
-- **Una tarea hija no se une a la transacción.** Si abre su propio `in_tx`, hace commit por su cuenta. Puede no ver los cambios aún sin confirmar.
-- **`exec_script` no se comprueba** fuera de una transacción.
-- **Los nombres del listener y del tipo del evento quedan guardados.** Si cambias uno, sus filas pendientes no se entregan: quedan intactas y se avisa en el log.
-
-## Licencia
+## License
 
 [MIT](LICENSE).

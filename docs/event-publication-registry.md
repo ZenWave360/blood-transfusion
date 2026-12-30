@@ -63,7 +63,7 @@ erDiagram
 - https://docs.spring.io/spring-modulith/reference/events.html
 - https://github.com/spring-projects/spring-modulith/issues/796
 
-## 2. Transfusion — Proposed Design
+## 2. Transfusion
 
 A durable transactional event bus for Blood, inspired by Spring Modulith 2.x.
 
@@ -224,7 +224,7 @@ flowchart TD
 - At-least-once delivery semantics.
 - Idempotency for external side effects.
 
-### As Implemented
+### Details
 
 - A listener reads `event_id` and the attempt number from the service `events.Delivery`, in its `needs`.
 - The last failed attempt sets `ABANDONED` directly, in the transaction that records the failure.
@@ -233,7 +233,7 @@ flowchart TD
 - `events.retry_abandoned` sets `completion_attempts` back to 0. The row keeps its `event_id`.
 - On SQLite, identifiers are text and times are UTC milliseconds.
 
-### Verification Contract
+### What Must Always Hold
 
 - A publisher transaction rollback leaves no event publications.
 - A publisher transaction commit persists all matching publications.
