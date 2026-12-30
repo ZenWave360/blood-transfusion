@@ -5,22 +5,22 @@ namespace events
 /// `with_delivery` does not compile. One of the two layers below does.
 pub service Publisher { fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } }
 /// For the block of `with_delivery`, which gives the `worker`.
-pub layer Publisher.WithDelivery(_worker: Worker): Publisher needs { internal.Bus } {
-    fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } { internal.Bus.publish_envelope(e)? }
+pub layer Publisher.WithDelivery(_worker: Worker): Publisher needs { internal.Bus, internal.UpperListeners } {
+    fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } { internal.Bus.publish_envelope(e, internal.upper_after_commit())? }
 }
 /// For tests, and for processes that only publish. Publications for `AfterCommit` listeners are stored, and another
 /// process must deliver them. `Independent` listeners do not run: each one is logged as an error, or, if nothing
 /// receives the log, publishing fails.
-pub layer Publisher.WithoutDelivery: Publisher needs { internal.Bus, internal.Detached, internal.Independents, std.Log } {
+pub layer Publisher.WithoutDelivery: Publisher needs { internal.Bus, internal.Detached, internal.UpperListeners, std.Log } {
     fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } {
-        try { internal.Bus.publish_envelope(e)? } catch {
+        try { internal.Bus.publish_envelope(e, internal.upper_after_commit())? } catch {
             ListenerFailed { listener, error } => { report_lost()?; fail ListenerFailed { listener, error } }
             e => { report_lost()?; fail e }
         }
         report_lost()?
     }
 }
-priv fn report_lost() needs { internal.Detached, internal.Independents, std.Log } fails { ListenerFailed } {
+priv fn report_lost() needs { internal.Detached, internal.UpperListeners, std.Log } fails { ListenerFailed } {
     for lost in internal.Detached.take_mine() {
         for s in internal.independent(lost.kind) {
             if !std.Log.enabled(.Error, "events") { fail ListenerFailed { listener: s.listener.clone(), error: "events.WithoutDelivery" } }
@@ -85,18 +85,18 @@ pub trait Event { fn kind(probe: Option<Self>) -> str }
 pub trait InTransaction {}
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Attempt])
 pub trait AfterCommit {}
-/// Like `AfterCommit`, but the listener runs with no transaction open, for slow external calls. It cannot publish.
-/// To write, it calls an `in_tx` function, and that stays if the listener then fails. Everything it does can happen twice:
+/// Like `AfterCommit`, but the listener runs with no transaction open, for slow external calls.
+/// To write or to publish, it calls an `in_tx` function, and that stays if the listener then fails. Everything it does can happen twice:
 /// after a crash, and also when it takes longer than its lease, even while it is still running.
-@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Attempt])
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.UpperListeners, internal.Through, internal.Bus, internal.Attempt])
 pub trait AfterCommitWithoutTx {}
-@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents, internal.Through, internal.Bus])
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.UpperListeners, internal.Through, internal.Bus])
 pub trait Independent {}
 
 /// Everything else the library needs between the database and the modules. The modules go after it.
-pub bundle Live = { tx.CommitSignal.None, internal.Inbox.Memory, internal.Committed, internal.Detached.Memory, internal.Listeners.None, internal.Independents.None, internal.Transactional }
+pub bundle Live = { tx.CommitSignal.None, internal.Inbox.Memory, internal.Committed, internal.Detached.Memory, internal.Listeners.None, internal.UpperListeners.None, internal.Transactional }
 /// What a function that calls `with_delivery` needs.
-pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Inbox, internal.Bus, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.sys.Clock, std.tasks.Tasks }
+pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Inbox, internal.Bus, internal.Listeners, internal.UpperListeners, internal.Detached, std.Log, std.sys.Clock, std.tasks.Tasks }
 
 /// How `with_delivery` works. The defaults are meant to be safe, not fast.
 pub struct DeliveryOptions {

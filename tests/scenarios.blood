@@ -1,7 +1,7 @@
 /// Each scenario returns what it saw. `expected` holds the answer, the same for both databases.
 namespace library_tests
 
-pub bundle Env = { sql.Db, tx.Manager, events.internal.Inbox, events.internal.Listeners, events.internal.Independents, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.sys.Clock, std.tasks.Tasks }
+pub bundle Env = { sql.Db, tx.Manager, events.internal.Inbox, events.internal.Listeners, events.internal.UpperListeners, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.sys.Clock, std.tasks.Tasks }
 
 pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
     match name {
@@ -56,6 +56,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "without a transaction" => calling_out()?
         "delivery data" => who_am_i()?
         "retention" => retention()?
+        "an answer from outside is published" => answering()?
         _ => "no such scenario"
     }
 }
@@ -111,6 +112,7 @@ pub fn expected(name: str) -> str {
         "without a transaction" => "ok waited=false direct=refused audit=1 first=FAILED:library_tests.Boom | COMPLETED:library_tests.Boom attempts=2 audit=2"
         "delivery data" => "in_tx=1,2 alone=1 same_event=true other_event=true tag=true"
         "retention" => "kept=5 | COMPLETED/new PROCESSING/old FAILED/old ABANDONED/old"
+        "an answer from outside is published" => "ask=COMPLETED/1x3,COMPLETED/2x2 book=2 tag_answer=COMPLETED/1x2 ask_again=COMPLETED/1x2 asked=7"
         _ => "?"
     }
 }
@@ -434,7 +436,7 @@ fn one_claim() -> str needs { Env } fails { sql.Error } {
     }
     let seen = Other.count("SELECT count(*) FROM event_publication WHERE status = 'PROCESSING' AND completion_attempts = 1 AND lease_until > processing_started_at")
     let out = "processing=$seen won=${won.len()} again=${if claimed(id)? is .Some(_) { "yes" } else { "no" }}"
-    try { events.internal.attempt.in_tx(won[0])? } catch { events.ListenerFailed { .. } => (), e => fail e }
+    try { events.internal.attempt.in_tx(won[0], [])? } catch { events.ListenerFailed { .. } => (), e => fail e }
     "$out${statuses_of(1)?} attempts=${n("SELECT completion_attempts FROM event_publication WHERE status = 'COMPLETED'")?} again=${if claimed(id)? is .Some(_) { "yes" } else { "no" }}"
 }
 /// The first publications only.
@@ -457,7 +459,7 @@ fn lost_claim() -> str needs { Env } fails { sql.Error } {
     "late=$late shipments=$kept failure=$failure new=${attempting(new)} shipments=${n("SELECT count(*) FROM shipments")?}${statuses_of(1)?}"
 }
 fn attempting(c: events.internal.Claim) -> str needs { Env } {
-    try { events.internal.attempt.in_tx(c)?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "sql $e" }
+    try { events.internal.attempt.in_tx(c, [])?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "sql $e" }
 }
 
 /// The worker leaves the row of `nobody` as it is and says so once, however often it looks.
@@ -619,3 +621,23 @@ fn aged(i: u64, status: str, at: str) -> str {
     let id = "00000000-0000-4000-8000-${1000000 + i}00000"
     "INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, completion_date, lease_until, next_attempt_at) VALUES('$id', '$id', 'nobody', 'x', '{}', '$status', 1, $at, $at, $at, $at)"
 }
+
+/// Two questions with an answer, one after the other. Each answer makes `tag_answer` ask one that has none, and `ask_again` the next.
+fn answering() -> str needs { Env } fails { sql.Error } {
+    events.with_delivery(.{ first_retry: std.time.millis(20) }) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        try { question.in_tx(2)? } catch { _ => () }
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 9)
+    } }?
+    let log = Notes.all()
+    "ask=${ends("ask")?} book=${n("SELECT count(*) FROM audit")?} tag_answer=${ends("tag_answer")?} ask_again=${ends("ask_again")?} asked=${(log.len() - log.replace("[asked", "").len()) / 6}"
+}
+/// How the publications of one listener ended: status/attempts x how many.
+fn ends(listener: str) -> str needs { sql.Db } fails { sql.Error } {
+    let out = ""
+    for g in sql"SELECT status, completion_attempts AS attempts, count(*) AS n FROM event_publication WHERE subscriber_id = ${"library_tests.$listener"} GROUP BY status, completion_attempts ORDER BY status, completion_attempts".query_as<Ending>()? {
+        out.push("${if out == "" { "" } else { "," }}${g.status}/${g.attempts}x${g.n}")
+    }
+    out
+}
+@derive(sql.Row)
+priv struct Ending { status: str, attempts: i64, n: i64 }

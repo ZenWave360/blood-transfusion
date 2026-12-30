@@ -1,4 +1,5 @@
-/// Listeners are layers that wrap `Listeners`, or `Independents`. The derives write them.
+/// Listeners are layers that wrap `Listeners`, or `UpperListeners`. The derives write them.
+/// The bus calls `Listeners`, so they are below it. `UpperListeners` are above it, so they can publish.
 namespace events.internal
 
 @derive(Copy, Eq, Show)
@@ -12,7 +13,7 @@ pub layer Attempt(event: str, number: u64): events.Delivery {
     fn event_id() -> str { event.clone() }
     fn attempt() -> u64 { number }
 }
-pub struct Subscription { pub listener: str, pub phase: Phase }
+pub struct Subscription { pub listener: str, pub kind: str, pub phase: Phase }
 
 /// Asks `subscriptions` for every listener, whatever its event.
 pub const EVERY_KIND: str = "*"
@@ -29,14 +30,15 @@ pub layer Listeners.None: Listeners {
     }
 }
 
-/// The same interface for `Independent` listeners. Apart, so they can sit above the publisher and call functions that publish.
-pub service Independents {
+/// The listeners that have no transaction of the library: `Independent` and `AfterCommitWithoutTx`. They can call functions
+/// that publish. The bus cannot ask who they are, so whoever publishes tells it: `upper` is what `upper_after_commit` returns.
+pub service UpperListeners {
     fn subscriptions(kind: str, mut into: Vec<Subscription>)
-    fn invoke(listener: str, e: Envelope) fails { events.ListenerFailed }
+    fn invoke(listener: str, e: Envelope, upper: Vec<Subscription>) fails { events.ListenerFailed }
 }
-pub layer Independents.None: Independents {
+pub layer UpperListeners.None: UpperListeners {
     fn subscriptions(_kind: str, mut _into: Vec<Subscription>) {}
-    fn invoke(listener: str, _e: Envelope) fails { events.ListenerFailed } {
+    fn invoke(listener: str, _e: Envelope, _upper: Vec<Subscription>) fails { events.ListenerFailed } {
         fail events.ListenerFailed { listener: listener.clone(), error: "unknown listener" }
     }
 }
@@ -54,7 +56,7 @@ pub fn decode<T: std.Json>(listener: str, e: Envelope) -> T fails { events.Liste
 }
 pub fn failed(listener: str, error: str) fails { events.ListenerFailed } { fail events.ListenerFailed { listener: listener.clone(), error: error.clone() } }
 pub fn subscribe(kind: str, want: str, listener: str, phase: Phase, mut into: Vec<Subscription>) {
-    if kind == want || kind == EVERY_KIND { into.push(Subscription { listener: listener.clone(), phase }) }
+    if kind == want || kind == EVERY_KIND { into.push(Subscription { listener: listener.clone(), kind: want.clone(), phase }) }
 }
 
 @budget(max_steps: 2000000)
@@ -75,9 +77,9 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let kind = std.meta.def_info(s, event_def).path.clone()
     let id = info.path.clone()
     let phase = std.meta.def_info(s, s.trait_def).name.clone()
-    let independent = phase == "Independent"
     let without_tx = phase == "AfterCommitWithoutTx"
-    let svc = std.meta.declared_use(s, if independent { "events.internal.Independents" } else { "events.internal.Listeners" })?
+    let upper = without_tx || phase == "Independent"
+    let svc = std.meta.declared_use(s, if upper { "events.internal.UpperListeners" } else { "events.internal.Listeners" })?
     let phase_def = std.meta.declared_use(s, "events.internal.Phase")?
     let decode_fn = std.meta.declared_use(s, "events.internal.decode")?
     let failed_fn = std.meta.declared_use(s, "events.internal.failed")?
@@ -100,19 +102,20 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let asks = false
     let extra: Vec<std.meta.Def> = []
     for d in sig.needs {
-        if independent && d.id == s.uses[8].id { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
+        if upper && d.id == s.uses[8].id {
+            fail std.meta.Refused { field: "", reason: if without_tx { "a listener without a transaction cannot publish by itself, only through an `in_tx` function" } else { "an independent listener has no transaction to publish in" } }
+        }
         if std.meta.def_info(s, d).path == "events.Delivery" {
             if phase != "AfterCommit" && !without_tx { fail std.meta.Refused { field: "", reason: "only a listener that runs after the commit has a stored delivery" } }
             asks = true
             continue
         }
-        if without_tx && (d.id == s.uses[6].id || d.id == s.uses[8].id) { fail std.meta.Refused { field: "", reason: "a listener without a transaction cannot publish" } }
         if d.id == s.uses[6].id || d.id == s.uses[8].id { publishes = true } else { extra.push(d) }
     }
     if publishes {
         let has_scope = false
-        // An independent listener sits above the bus, so it publishes for real.
-        let from = if independent { s.uses[12] } else { s.uses[9] }
+        // An upper listener publishes for real.
+        let from = if upper { s.uses[12] } else { s.uses[9] }
         for d in extra { if d.id == from.id { has_scope = true } }
         if !has_scope { extra.push(from) }
     }
@@ -120,18 +123,20 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
         let args: Vec<std.meta.CallArg> = [std.meta.read_arg(ev)]
         let call = quote { $target(..$args) }
         let call = if asks { delivering(s, mut b, env, call)? } else { call }
-        if publishes { publishing(s, mut b, independent, call) } else { call }
+        if publishes { publishing(s, mut b, upper, call) } else { call }
     } else {
         let args: Vec<std.meta.CallArg> = [std.meta.read_arg(std.meta.local(mut b, "event"))]
         let plain = quote { $target(..$args)? }
         let plain = if asks { delivering(s, mut b, env, plain)? } else { plain }
-        let call = if publishes { publishing(s, mut b, independent, plain) } else { plain }
+        let call = if publishes { publishing(s, mut b, upper, plain) } else { plain }
         let arms: Vec<std.meta.MatchArm> = []
         for d in sig.fails { fail_arms(s, mut b, d, id, failed_fn, mut arms) }
         let guarded = std.meta.push_expr(mut b, std.meta.ExprNode.Try { body: call, arms, pass_on: false })
         std.meta.push_expr(mut b, std.meta.ExprNode.Let { name: "event", ty: event_ty, value: ev, body: guarded })
     }
-    let invoke = quote { if $who == $id { $run } else { $svc.invoke($who, $env)? } }
+    let all = std.meta.local(mut b, "upper")
+    let next = if upper { quote { $svc.invoke($who, $env, $all)? } } else { quote { $svc.invoke($who, $env)? } }
+    let invoke = quote { if $who == $id { $run } else { $next } }
 
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, svc)]
     for d in extra { needs.push(std.meta.named_ty(mut b, d)) }
@@ -157,12 +162,13 @@ priv fn delivering(s: std.meta.Schema, mut b: std.meta.Builder, env: std.meta.Ex
 }
 
 /// Runs `body` with a publisher. For a listener that the bus calls, one that only takes notes: its layer cannot need the bus.
-priv fn publishing(s: std.meta.Schema, mut b: std.meta.Builder, independent: bool, body: std.meta.Expr) -> std.meta.Expr {
+priv fn publishing(s: std.meta.Schema, mut b: std.meta.Builder, upper: bool, body: std.meta.Expr) -> std.meta.Expr {
     let zero = std.meta.push_expr(mut b, std.meta.ExprNode.LitU64 { value: 0 })
     let items: Vec<std.meta.ProvideItem> = []
-    let layers: Vec<u64> = if independent { [11] } else { [5, 7] }
+    let arg = if upper { std.meta.local(mut b, "upper") } else { zero }
+    let layers: Vec<u64> = if upper { [11] } else { [5, 7] }
     for at in layers {
-        let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.uses[at], type_args: [], has_member: false, member: "", args: [std.meta.read_arg(zero)] })
+        let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.uses[at], type_args: [], has_member: false, member: "", args: [std.meta.read_arg(arg)] })
         items.push(.Wiring { item: std.meta.read_arg(layer) })
     }
     std.meta.push_expr(mut b, std.meta.ExprNode.ProvideItems { items, body })

@@ -63,10 +63,18 @@ pub layer Detached.Memory: Detached needs { Inbox } {
 }
 
 /// Does the work of publishing. Separate from `events.Publisher`, which only a process that decided about delivery has.
-pub service Bus { fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } }
-/// The publisher of an `Independent` listener: it runs in the worker, so delivery is on.
-pub layer Through(_id: u64): events.Publisher needs { Bus } {
-    fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } { Bus.publish_envelope(e)? }
+/// It asks `Listeners` who they are, and the caller says who the `upper` ones are.
+pub service Bus { fn publish_envelope(e: Envelope, upper: Vec<Subscription>) fails { events.ListenerFailed, sql.Error } }
+/// Every `AfterCommitWithoutTx` listener. Only code above the whole chain sees all of them.
+pub fn upper_after_commit() -> Vec<Subscription> needs { UpperListeners } {
+    let subs: Vec<Subscription> = []
+    UpperListeners.subscriptions(EVERY_KIND, mut subs)
+    subs.retain({ s => s.phase is .AfterCommitWithoutTx })
+    subs
+}
+/// The publisher of an upper listener: it runs in the worker, so delivery is on.
+pub layer Through(upper: Vec<Subscription>): events.Publisher needs { Bus } {
+    fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } { Bus.publish_envelope(e, upper)? }
 }
 
 /// The publisher a listener sees. The generated listener layer provides it.
@@ -90,7 +98,7 @@ priv fn invoke(listener: str, e: Envelope) -> Vec<Envelope> needs { Listeners, t
 
 /// Runs in-transaction listeners now and records after-commit ones. Everything joins the open transaction.
 pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
-    fn publish_envelope(e: Envelope) fails { events.ListenerFailed, sql.Error } {
+    fn publish_envelope(e: Envelope, upper: Vec<Subscription>) fails { events.ListenerFailed, sql.Error } {
         let todo: Vec<Envelope> = [e.clone()]
         let at: u64 = 0
         while at < todo.len() {
@@ -98,6 +106,7 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
             Detached.push(now)
             let subs: Vec<Subscription> = []
             Listeners.subscriptions(now.kind, mut subs)
+            for s in upper { if s.kind == now.kind { subs.push(s.clone()) } }
             let event_id = ""
             for s in subs {
                 match s.phase {
@@ -123,39 +132,35 @@ priv fn envelope(c: Claim) -> Envelope {
 }
 /// One listener, its writes, its events and its status, in one transaction.
 @derive(tx.Transactional)
-pub fn attempt(c: Claim) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
-    for more in invoke(c.subscriber_id, envelope(c))? { Bus.publish_envelope(more)? }
+pub fn attempt(c: Claim, upper: Vec<Subscription>) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
+    for more in invoke(c.subscriber_id, envelope(c))? { Bus.publish_envelope(more, upper)? }
     if !complete(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 
 /// The listener alone. Its status is committed after it, so its work is there even when that fails.
-fn attempt_without_tx(c: Claim) needs { sql.Db, Listeners, tx.Manager } fails { events.ListenerFailed, sql.Error } {
-    Listeners.invoke(c.subscriber_id, envelope(c))?
+fn attempt_without_tx(c: Claim, upper: Vec<Subscription>) needs { sql.Db, UpperListeners, tx.Manager } fails { events.ListenerFailed, sql.Error } {
+    UpperListeners.invoke(c.subscriber_id, envelope(c), upper)?
     if !complete_alone.in_tx(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 @derive(tx.Transactional)
 fn complete_alone(c: Claim) -> bool needs { sql.Db } fails { sql.Error } { complete(c)? }
-priv fn runs_without_tx(c: Claim) -> bool needs { Listeners } {
-    let subs: Vec<Subscription> = []
-    Listeners.subscriptions(c.event_type, mut subs)
-    for s in subs { if s.listener == c.subscriber_id { return s.phase is .AfterCommitWithoutTx } }
-    false
-}
 
 /// The after-commit listeners of this application. Only their publications are claimed.
-pub fn known() -> Vec<str> needs { Listeners } {
+pub fn known() -> Vec<str> needs { Listeners, UpperListeners } {
     let subs: Vec<Subscription> = []
     Listeners.subscriptions(EVERY_KIND, mut subs)
     let out: Vec<str> = []
-    for s in subs { if s.phase is .AfterCommit | .AfterCommitWithoutTx { out.push(s.listener.clone()) } }
+    for s in subs { if s.phase is .AfterCommit { out.push(s.listener.clone()) } }
+    for s in upper_after_commit() { out.push(s.listener.clone()) }
     out
 }
 
 /// Claims one publication, runs its listener and records how it ended. Returns when to try again, if it failed.
-priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let c = match claim.in_tx(id, options.lease)? { .Some(c) => c, .None => return .None }
-    let without_tx = runs_without_tx(c)
-    let error = try { if without_tx { attempt_without_tx(c)? } else { attempt.in_tx(c)? }; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
+    let upper = upper_after_commit()
+    let without_tx = upper.any({ s => s.listener == c.subscriber_id })
+    let error = try { if without_tx { attempt_without_tx(c, upper)? } else { attempt.in_tx(c, upper)? }; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
     if error == "" { return .None }
     // The listener did not fail by itself. A `defer` is not cancelled, so the publication does not wait for its lease.
     if cancelled() { defer { let _ = (try record_failure.in_tx(c, "events.Cancelled", .Some(std.time.millis(0)))).ok() }; return .None }
@@ -172,24 +177,25 @@ priv fn log_abandoned(a: Abandoned) needs { std.Log } {
 }
 
 /// Delivers the waiting publications of this moment and returns how many there were. For tests.
-pub fn deliver_pending() -> u64 needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+pub fn deliver_pending() -> u64 needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let ids = waiting(known(), 1000)?
     for id in ids { let _ = deliver(id, .{}, { => false })? }
     ids.len()
 }
 
-pub fn independent(kind: str) -> Vec<Subscription> needs { Independents } {
+pub fn independent(kind: str) -> Vec<Subscription> needs { UpperListeners } {
     let subs: Vec<Subscription> = []
-    Independents.subscriptions(kind, mut subs)
+    UpperListeners.subscriptions(kind, mut subs)
+    subs.retain({ s => s.phase is .Independent })
     subs
 }
 
 /// Runs the independent listeners of every queued event, logs each failure and returns how many failed.
-pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
+pub fn deliver_detached() -> u64 needs { UpperListeners, Detached, std.Log } {
     let bad: u64 = 0
     for e in Detached.take() {
         for s in independent(e.kind) {
-            try { Independents.invoke(s.listener, e)? } catch {
+            try { UpperListeners.invoke(s.listener, e, upper_after_commit())? } catch {
                 events.ListenerFailed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
             }
         }

@@ -131,6 +131,31 @@ fn answered() needs { Audit } fails { sql.Error } { Audit.record(1)? }
 @derive(tx.Transactional)
 pub fn outside(good_at: u64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Outside { good_at })? }
 
+/// Asks something outside and publishes the answer, which two more listeners without a transaction receive.
+/// The first attempt fails after publishing it, and undoes that. The last question asks nothing.
+@derive(std.Json, events.Event)
+pub struct Question { pub left: i64 }
+@derive(std.Json, events.Event)
+pub struct Answer { pub question: str, pub left: i64 }
+@derive(events.AfterCommitWithoutTx)
+pub fn ask(e: Question) needs { sql.Db, tx.Manager, events.Publisher, events.Delivery, Notes } fails { sql.Error, events.ListenerFailed, Boom } {
+    Notes.add("asked ${e.left}")
+    if e.left > 0 { answer.in_tx(events.Delivery.event_id(), e.left, events.Delivery.attempt() == 1)? }
+}
+@derive(tx.Transactional)
+fn answer(question: str, left: i64, boom: bool) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    events.publish(Answer { question: question.clone(), left })?
+    if boom { fail Boom {} }
+}
+@derive(events.InTransaction)
+pub fn book_answer(e: Answer) needs { Audit } fails { sql.Error } { Audit.record(e.left)? }
+@derive(events.AfterCommit)
+pub fn tag_answer(e: Answer) needs { tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Question { left: 0 })? }
+@derive(events.AfterCommitWithoutTx)
+pub fn ask_again(e: Answer) needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed } { question.in_tx(e.left - 1)? }
+@derive(tx.Transactional)
+pub fn question(left: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Question { left })? }
+
 /// Two listeners that ask who they are. The first one fails once.
 @derive(std.Json, events.Event)
 pub struct Numbered { pub id: i64 }
@@ -164,12 +189,12 @@ pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.Publisher } fails { s
 pub fn shipped() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(OrderShipped { id: 1 })? }
 
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
-pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener, number_in_tx.Listener, number_alone.Listener }
+pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener, number_in_tx.Listener, number_alone.Listener, ask.Listener, book_answer.Listener, tag_answer.Listener, ask_again.Listener }
 /// The library's tests run the worker's steps by hand, so they publish without `with_delivery`.
-pub layer Publishing: events.Publisher needs { events.internal.Bus } {
-    fn publish_envelope(e: events.internal.Envelope) fails { events.ListenerFailed, sql.Error } { events.internal.Bus.publish_envelope(e)? }
+pub layer Publishing: events.Publisher needs { events.internal.Bus, events.internal.UpperListeners } {
+    fn publish_envelope(e: events.internal.Envelope) fails { events.ListenerFailed, sql.Error } { events.internal.Bus.publish_envelope(e, events.internal.upper_after_commit())? }
 }
-pub bundle Listening = { events.internal.Listeners.None, events.internal.Independents.None, Modules }
+pub bundle Listening = { events.internal.Listeners.None, events.internal.UpperListeners.None, Modules }
 pub bundle Wiring = { Audit.Sql, Nap.Sleep, Listening, events.internal.Transactional, Publishing, Gate.Sleep }
 
 pub const TABLES: str = "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL); CREATE TABLE stock(qty BIGINT NOT NULL); INSERT INTO stock VALUES(100); CREATE TABLE audit(id BIGINT NOT NULL); CREATE TABLE shipments(id BIGINT NOT NULL); CREATE TABLE child(parent BIGINT NOT NULL REFERENCES orders(id) DEFERRABLE INITIALLY DEFERRED)"

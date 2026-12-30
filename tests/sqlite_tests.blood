@@ -84,3 +84,4 @@ test "sqlite: recovery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert
 test "sqlite: without a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("without a transaction")? == expected("without a transaction") } }
 test "sqlite: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("delivery data")? == expected("delivery data") } }
 test "sqlite: retention" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("retention")? == expected("retention") } }
+test "sqlite: an answer from outside is published" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("an answer from outside is published")? == expected("an answer from outside is published") } }

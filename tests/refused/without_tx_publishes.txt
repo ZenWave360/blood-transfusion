@@ -1,4 +1,4 @@
-a listener without a transaction cannot publish
+a listener without a transaction cannot publish by itself, only through an `in_tx` function
 namespace library_tests
 /// Nothing would commit the publication together with the listener.
 @derive(events.AfterCommitWithoutTx)

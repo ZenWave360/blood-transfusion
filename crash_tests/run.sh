@@ -44,6 +44,15 @@ outside() {
   expect "  the call happens again" "called 0, first=0 second=0 jobs=0 workers=0 | 1 COMPLETED attempts=2 events.LeaseExpired" "$out, $(app DB="$db")"
   drop call
 }
+answering() { # name, place, state after the kill, end state
+  new "$1"
+  app DB="$db" DO=publish ASKS=1 > /dev/null
+  out="$(app DB="$db" DO=serve CRASH_AT="$2")"
+  expect "killed without a transaction, $2" "asked 0, $3" "$out, $(app DB="$db")"
+  out="$(app DB="$db" DO=serve)"
+  expect "  the call happens again, $5" "asked 0, $4" "$out, $(app DB="$db")"
+  drop "$1"
+}
 trapping() {
   new trap
   app DB="$db" DO=publish JOBS=2 POISON=1 > /dev/null
@@ -71,8 +80,10 @@ one_dies() {
 all() {
   # Independent databases, so at the same time.
   after_commit > "$dir/$kind.1" & in_listener during during > "$dir/$kind.2" & in_listener work "after work" > "$dir/$kind.3" & trapping > "$dir/$kind.4" & outside > "$dir/$kind.7" &
+  answering ask "before the answer" "first=0 second=0 jobs=0 workers=0 | 1 PROCESSING attempts=1" "first=1 second=0 jobs=0 workers=0 | 1 COMPLETED attempts=1 | 1 COMPLETED attempts=2 events.LeaseExpired" "and its answer is published once" > "$dir/$kind.8" &
+  answering answer "after the answer" "first=0 second=0 jobs=0 workers=0 | 1 PROCESSING attempts=1 | 1 PUBLISHED attempts=0" "first=2 second=0 jobs=0 workers=0 | 2 COMPLETED attempts=1 | 1 COMPLETED attempts=2 events.LeaseExpired" "and its answer is published again" > "$dir/$kind.9" &
   [ $kind = postgres ] && { two_processes > "$dir/$kind.5" & one_dies > "$dir/$kind.6" & }
-  wait; cat "$dir/$kind".[1-7]
+  wait; cat "$dir/$kind".[1-9]
 }
 kind=sqlite; all
 if [ -n "$TRANSFUSION_PG_URL" ]; then kind=postgres; all; fi

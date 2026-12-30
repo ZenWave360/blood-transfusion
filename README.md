@@ -114,6 +114,8 @@ pub fn charge(e: orders.OrderPlaced) needs { Payments, events.Delivery } fails {
 }
 ```
 
+Para escribir o publicar el resultado, ese listener llama a una función `in_tx`. Si el proceso muere entre la llamada y el `in_tx`, la llamada se repite. Si muere justo después, también se publica otra vez el resultado, así que conviene incluir en él el `event_id` recibido.
+
 Los tiempos se cambian con el primer argumento de `with_delivery`, por ejemplo `events.with_delivery(.{ max_attempts: 5, delete_completed_after: .Some(std.time.seconds(604800)) }) { worker => ... }`. Por defecto las filas `COMPLETED` no se borran. Todos los valores y sus razones están en la [especificación](docs/spec.md).
 
 ## Alternativa C: un servicio de listeners por módulo (sin comprobar)
@@ -182,8 +184,9 @@ Si el error aparece en un listener `Independent`, llega al log como `independent
 
 - **Un listener que no está en el bundle no se ejecuta y nadie avisa.** Ni `blood check` ni `blood lint` lo detectan. `gen_listeners.sh` lo cubre.
 - **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
-- **Un listener más lento que su reserva no termina nunca:** su trabajo se deshace y acaba abandonado. Para esos casos, sube `lease`.
-- **Un listener `AfterCommitWithoutTx` no puede publicar**, tampoco a través de una función `in_tx`.
+- **La reserva no se renueva.** Un listener que siempre tarda más que `lease` no termina nunca: su trabajo se deshace y acaba abandonado. Pon `lease` por encima del listener más lento.
+- **Hay un worker por proceso,** así que un listener lento retrasa a los demás de ese proceso.
+- **Si se cancela desde fuera el bloque de `with_delivery`,** el listener interrumpido se reintenta, pero ese intento cuenta.
 - **Entrega al menos una vez.** El trabajo del listener y su cambio de estado van en la misma transacción, pero un efecto externo puede repetirse.
 - **Una tarea hija no se une a la transacción.** Si abre su propio `in_tx`, hace commit por su cuenta. Puede no ver los cambios aún sin confirmar.
 - **`exec_script` no se comprueba** fuera de una transacción.

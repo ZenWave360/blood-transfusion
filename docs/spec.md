@@ -133,7 +133,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
 
 - **InTransaction.** The error rolls the transaction back when it leaves the transactional function. If the use case catches it and continues, nothing rolls back.
 - **AfterCommit.** If the transaction rolls back, the listener never receives the event. It is retried in every case, so it must tolerate repetition of its external effects.
-- **AfterCommitWithoutTx.** For slow external calls, which would otherwise keep a transaction open, and on SQLite block every other write. Its status is committed after it. To write, it calls an `in_tx` function, and that write stays if the listener then fails. It cannot publish: see section 9.
+- **AfterCommitWithoutTx.** For slow external calls, which would otherwise keep a transaction open, and on SQLite block every other write. Its status is committed after it. To write or to publish, it calls an `in_tx` function. That work stays if the listener then fails, so the next attempt can publish the same result again, as a new event with its own `event_id`. Put the received `event_id` in the result, so that its listeners can recognise a repetition.
 - **`events.Delivery`** in the `needs` of either of the two gives `event_id()` and `attempt()`. The id is the same for every listener of the event and every attempt, so it can be the idempotency key of an external call. In the other modes it does not compile.
 - **Independent.** It may run before the transaction ends, so it must not assume that the publisher's data exists. If it needs that data, use `AfterCommit`. Its queue is in memory and is lost on restart. It has no transaction of its own: to write or to publish, it calls an `in_tx` function. Its failures are lost if the application provides no `std.Log` layer.
 - `AfterCommit` and `Independent` listeners are queued before `InTransaction` ones run. A synchronous failure cannot stop an independent listener.
@@ -157,7 +157,7 @@ One row per event and `AfterCommit` listener, written in the publishing transact
 - **Failure.** The next attempt waits 10 s, then twice as long each time. The last failure sets `ABANDONED` at once, and logs it as an error.
 - **Trap.** A trap, such as an index out of range, ends the process and cannot be caught. The lease expires, which counts as a failed attempt. The row becomes `FAILED`, and after a configured maximum of attempts it becomes `ABANDONED`. One bad event cannot crash the application forever.
 - **Unknown listener.** An instance claims only the listeners it knows. It leaves other rows untouched and logs each unknown listener once.
-- **Cancellation.** If the caller of `with_delivery` is cancelled, the listener it interrupts becomes `FAILED` with `events.Cancelled`, due at once. The attempt still counts.
+- **Cancellation.** If the caller of `with_delivery` is cancelled, the listener it interrupts becomes `FAILED` with `events.Cancelled`, due at once. The attempt still counts (accepted for v0.1), so an application cancelled again and again during the same listener can abandon it.
 - **Delivery** is at least once, so listeners must tolerate repetition of external effects.
 
 Normal path, without polling for committed events:
@@ -245,11 +245,10 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 Milestones 1 to 3 are done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
 - `in_tx` and the delivery of `AfterCommit` rows both use the joining layer. A listener's writes, its events and the row's status commit together.
 - The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer. A `main` that only declares `needs { std.Log }` compiles and loses them.
-- Writes outside a transaction are refused, as section 6 says. `Independent` listeners sit above the publisher, in their own chain.
+- Writes outside a transaction are refused, as section 6 says. `Independent` and `AfterCommitWithoutTx` listeners sit above the publisher, in their own chain.
 - After every exit (commit, rollback, typed error, database error, failed commit, cancellation, timeout, lost connection) the task has forgotten its transaction.
-
 - The registry lifecycle of section 5. `tests/` covers each transition on both databases.
-- Crashes are real: `crash_tests/run.sh` kills processes with SIGKILL after the commit, during a listener, after its work and after an external call. It also lets a listener trap until it is abandoned, and has two processes compete for 300 rows on PostgreSQL, one of them killed.
+- Crashes are real: `crash_tests/run.sh` kills processes with SIGKILL after the commit, during a listener, after its work, after an external call, and before and after the `in_tx` that publishes the answer. It also lets a listener trap until it is abandoned, and has two processes compete for 300 rows on PostgreSQL, one of them killed.
 
 Not done: detecting a forgotten listener (milestone 4), and CI (milestone 5).
 
@@ -269,10 +268,10 @@ Not done: detecting a forgotten listener (milestone 4), and CI (milestone 5).
 - `provide` inside a `quote` is not built yet. `lib/tx/tx.blood` builds those nodes by hand.
 - A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
 - The event and listener names are stored. Renaming either breaks its unfinished rows.
-- **A lease is not renewed.** A transactional listener that always takes longer than the lease never completes, and is abandoned.
-- **One worker per process.** A slow listener delays the others of that process. On PostgreSQL, more processes share the work.
+- **A lease is not renewed (accepted for v0.1).** A listener that always takes longer than `lease` never completes, and is abandoned. With `AfterCommit` its work is undone each time. With `AfterCommitWithoutTx` it stays, and another attempt can start while the first one still runs. Set `lease` above the slowest listener.
+- **One worker per process (accepted for v0.1).** A slow listener delays the others of that process, also the `Independent` ones. On PostgreSQL, more processes share the work.
 - **Order is not guaranteed.** A retried event is delivered after later ones, and two instances deliver at the same time.
-- **A listener without a transaction cannot publish, not even through an `in_tx` function.** A publisher needs every listener, so a listener that needs the publisher is a cycle. In the other modes the library breaks it by collecting the events in the listener's transaction, or, for `Independent`, by not storing anything. A service operation cannot declare `needs`, which would solve it.
+- **The bus cannot ask the listeners above it who they are,** because they need the bus, and that would be a cycle. So each publisher, which is above all of them, passes their list down with the event. That is how `AfterCommitWithoutTx` listeners can publish. There is no registry.
 - `sql.sqlite` has a single writer. While a listener's transaction is open, every other write in the application waits.
 
 ## 10. Open questions

@@ -214,3 +214,5 @@ test "pg: without a transaction" { provide { std.sys.Host, std.tasks.PoolTasks }
 test "pg: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("delivery data", "transfusion_test_delivery_data", "")? == expected("delivery data") } }
 @tag("postgres")
 test "pg: retention" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retention", "transfusion_test_retention", "")? == expected("retention") } }
+@tag("postgres")
+test "pg: an answer from outside is published" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an answer from outside is published", "transfusion_test_an_answer_from_outside_is_published", "")? == expected("an answer from outside is published") } }
