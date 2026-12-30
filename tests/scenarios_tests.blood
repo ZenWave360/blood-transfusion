@@ -3,7 +3,7 @@ namespace library_tests
 
 pub bundle Env = { sql.Db, tx.Manager, events.internal.Inbox, events.internal.Listeners, events.internal.UpperListeners, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.sys.Clock, std.tasks.Tasks }
 
-pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
+pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     match name {
         "rollback" => "${placing(1, 4, true)} ${state()?}"
         "synchronous failure" => "${placing(1, 500, false)} ${state()?}"
@@ -64,6 +64,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "publications of other applications" => not_ours()?
         "no attempts left" => used_up()?
         "recovery during a backlog" => backlog()?
+        "published while stopping, without a log" => provide { std.Log.Null } { dropped()? }
         _ => "no such scenario"
     }
 }
@@ -127,6 +128,7 @@ pub fn expected(name: str) -> str {
         "publications of other applications" => "ABANDONED/3 FAILED/1 PROCESSING/1 PUBLISHED/0 RESUBMITTED/0 delivered=1 shipments=0 failed=0 nobody=1 ship=1"
         "no attempts left" => "abandoned=100 scheduled=0 | abandoned=1 scheduled=0 | lowered: claimed=no waiting=0 | abandoned=102 max=3"
         "recovery during a backlog" => "retried=COMPLETED/2 early=yes | completed=601 stale=0 interrupted=COMPLETED:events.Stale"
+        "published while stopping, without a log" => "orders=1 error=library_tests.always_fails:events.Stopped | body error=boom | nothing dropped=ok"
         _ => "?"
     }
 }
@@ -387,7 +389,7 @@ fn stopping() -> str needs { Env } fails { sql.Error } {
 }
 
 /// Each lost `Independent` run is logged, also when the publisher fails. What another task queued is not touched. Then another process delivers the rest.
-fn undelivered() -> str needs { Env } fails { sql.Error } {
+fn undelivered() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     scope { let t = fork { events.internal.Detached.push(events.internal.Envelope { kind: "other", payload: "" }) }; std.tasks.Task.join_ok(move t) }
     let out = provide { events.Publisher.WithoutDelivery } { "${placing(1, 1, false)} ${placing(2, 500, false)}" }
     let line = "independent listener library_tests.always_fails did not run: library_tests.OrderPlaced was published without delivery"
@@ -477,7 +479,7 @@ fn attempting(c: events.internal.Claim) -> str needs { Env } {
 }
 
 /// The worker leaves the row of `nobody` as it is and says so once, however often it looks.
-fn strangers() -> str needs { Env } fails { sql.Error } {
+fn strangers() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     sql.exec_script(PUBLICATIONS.replace("NOW", if sql.Db.dialect() is .Sqlite { "0" } else { "now()" }))?
     events.with_delivery { _worker =>
         until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
@@ -491,7 +493,7 @@ fn strangers() -> str needs { Env } fails { sql.Error } {
 // Waking the worker.
 
 /// A row that arrives without the signal stays there until the worker looks at the table, here at the next start.
-fn no_polling() -> str needs { Env } fails { sql.Error } {
+fn no_polling() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let seen = events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         // The search at the start is over.
         std.tasks.sleep(std.time.millis(400)) ?? ()
@@ -515,7 +517,7 @@ fn shipped_quietly() needs { sql.Db } fails { sql.Error } {
 }
 
 /// The commit neither waits nor fails, and the worker finds the row that did not fit in the table.
-fn full_inbox() -> str needs { Env } fails { sql.Error } {
+fn full_inbox() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let ids: Vec<str> = []
     for _ in 0..1000 { ids.push("00000000-0000-4000-8000-000000000009") }
     events.internal.Inbox.add(ids)
@@ -535,7 +537,7 @@ fn full_inbox() -> str needs { Env } fails { sql.Error } {
 
 const FAST: events.DeliveryOptions = .{ max_attempts: 4, first_retry: std.time.millis(20), max_retry: std.time.millis(60) }
 /// Runs until the publication ends, and then once more: what ended is not tried again.
-fn retrying(good_at: u64) -> str needs { Env } fails { sql.Error } {
+fn retrying(good_at: u64) -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let ended = "SELECT count(*) FROM event_publication WHERE status IN ('COMPLETED', 'ABANDONED')"
     events.with_delivery(FAST) { worker => provide { events.Publisher.WithDelivery(worker) } {
         try { shaky.in_tx(good_at)? } catch { _ => () }
@@ -550,7 +552,7 @@ fn retrying(good_at: u64) -> str needs { Env } fails { sql.Error } {
 // Recovery.
 
 /// Three interrupted publications, found without restarting: nobody took it, its process died, and it died in its last attempt.
-fn recovering() -> str needs { Env } fails { sql.Error } {
+fn recovering() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let options: events.DeliveryOptions = .{ max_attempts: 4, first_retry: std.time.millis(20), recover_every: std.time.millis(100), stale_after: std.time.millis(200) }
     let old = if sql.Db.dialect() is .Sqlite { "0" } else { "now() - interval '1 hour'" }
     events.with_delivery(options) { _worker =>
@@ -574,7 +576,7 @@ fn interrupted(listener: str, attempts: i64, lease_until: str) needs { sql.Db } 
 // Listeners without a transaction.
 
 /// Another task writes while the listener is busy, also on SQLite. The listener's own write survives its failure, so it happens twice.
-fn calling_out() -> str needs { Env } fails { sql.Error } {
+fn calling_out() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let first = ""
     let out = events.with_delivery(.{ first_retry: std.time.millis(300) }) { worker => provide { events.Publisher.WithDelivery(worker) } {
         try { outside.in_tx(2)? } catch { _ => () }
@@ -592,7 +594,7 @@ fn calling_out() -> str needs { Env } fails { sql.Error } {
 
 // What a listener knows about its delivery.
 
-fn who_am_i() -> str needs { Env } fails { sql.Error } {
+fn who_am_i() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     events.with_delivery(FAST) { worker => provide { events.Publisher.WithDelivery(worker) } {
         try { numbered.in_tx(1)? } catch { _ => () }
         until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 3)
@@ -607,7 +609,7 @@ fn who_am_i() -> str needs { Env } fails { sql.Error } {
 // Retention.
 
 /// More old completed rows than one batch, and one old row of nobody's in each other state. By default everything stays.
-fn retention() -> str needs { Env } fails { sql.Error } {
+fn retention() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let (old, new) = if sql.Db.dialect() is .Sqlite { ("0", "CAST(unixepoch('subsec') * 1000 AS INTEGER)") } else { ("now() - interval '2 hours'", "now()") }
     let rows = ""
     let i: u64 = 10
@@ -638,7 +640,7 @@ fn aged(i: u64, status: str, at: str) -> str {
 }
 
 /// Two questions with an answer, one after the other. Each answer makes `tag_answer` ask one that has none, and `ask_again` the next.
-fn answering() -> str needs { Env } fails { sql.Error } {
+fn answering() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     events.with_delivery(.{ first_retry: std.time.millis(20) }) { worker => provide { events.Publisher.WithDelivery(worker) } {
         try { question.in_tx(2)? } catch { _ => () }
         until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 9)
@@ -660,7 +662,7 @@ priv struct Ending { status: str, attempts: i64, n: i64 }
 // Abandoned publications.
 
 /// Abandoned after two attempts, and good at the fourth. A retry that rolls back changes nothing.
-fn second_chance() -> str needs { Env } fails { sql.Error } {
+fn second_chance() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let options: events.DeliveryOptions = .{ max_attempts: 2, first_retry: std.time.millis(20) }
     let given_up = "SELECT count(*) FROM event_publication WHERE status = 'ABANDONED'"
     events.with_delivery(options) { worker => provide { events.Publisher.WithDelivery(worker) } {
@@ -685,7 +687,7 @@ fn shaken() -> events.Publication needs { sql.Db } fails { sql.Error } { sql"SEL
 @derive(tx.Transactional)
 fn retry_and_fail(id: str) -> bool needs { sql.Db, tx.Current } fails { sql.Error, Boom } { if events.retry_abandoned(id)? { fail Boom {} }; false }
 /// The retry reaches a worker that is already running, without waiting for the next recovery.
-fn second_chance_now() -> str needs { Env } fails { sql.Error } {
+fn second_chance_now() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     events.with_delivery(.{ max_attempts: 1 }) { worker => provide { events.Publisher.WithDelivery(worker) } {
         try { shaky.in_tx(2)? } catch { _ => () }
         until("SELECT count(*) FROM event_publication WHERE status = 'ABANDONED'", 1)
@@ -738,7 +740,7 @@ fn conflicts() -> str needs { Env } fails { sql.Error } {
 
 /// One of an unknown listener, retried by hand, and one of `ship` in every state, with the event type it had in another version.
 /// The worker also receives the id of each one, and may not touch them. It reports each listener once, however often it looks.
-fn not_ours() -> str needs { Env } fails { sql.Error } {
+fn not_ours() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let at = if sql.Db.dialect() is .Sqlite { "0" } else { "now() - interval '1 hour'" }
     let ids: Vec<str> = []
     for r in [("nobody", "ABANDONED", 3u64), ("library_tests.ship", "PUBLISHED", 0), ("library_tests.ship", "FAILED", 1), ("library_tests.ship", "PROCESSING", 1), ("library_tests.ship", "ABANDONED", 3)] {
@@ -773,7 +775,7 @@ fn tag_rows(from: u64, to: u64, status: str, attempts: i64) needs { sql.Db } fai
     sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, next_attempt_at, last_resubmission_date) VALUES $values")?
 }
 /// More rows without attempts than one search brings. Then one that was already scheduled when the maximum was lowered.
-fn used_up() -> str needs { Env } fails { sql.Error } {
+fn used_up() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     let options: events.DeliveryOptions = .{ max_attempts: 3, recover_every: std.time.millis(100), stale_after: std.time.millis(100) }
     tag_rows(0, 101, "FAILED", 3)?
     let out = ""
@@ -792,7 +794,7 @@ fn used_up() -> str needs { Env } fails { sql.Error } {
 
 /// 600 old rows wait, and one that failed is due. It does not wait for them, and none of them is taken for a stale one.
 /// A row that another process left behind is found as such when they are done.
-fn backlog() -> str needs { Env } fails { sql.Error } {
+fn backlog() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     tag_rows(0, 600, "PUBLISHED", 0)?
     interrupted("library_tests.on_tag", 1, if sql.Db.dialect() is .Sqlite { "0" } else { "now()" })?
     sql.exec_script("UPDATE event_publication SET status = 'FAILED', next_attempt_at = publication_date, lease_until = NULL, attempt_token = NULL WHERE status = 'PROCESSING'")?
@@ -808,4 +810,26 @@ fn backlog() -> str needs { Env } fails { sql.Error } {
         "$first | completed=${n(done)? - 1} stale=$stale"
     }?
     "$first interrupted=${status("library_tests.count_shipped")?}"
+}
+
+/// The block ends while `follow_up` waits its turn, so the order that it places comes too late for `always_fails`.
+fn dropped() -> str needs { Env } fails { sql.Error } {
+    let first = stopped(false)
+    let orders = n("SELECT count(*) FROM orders")?
+    let _ = clear.in_tx()?
+    let second = stopped(true)
+    let third = try { events.with_delivery { _worker => () }?; "ok" } catch { _ => "error" }
+    "orders=$orders error=$first | body error=$second | nothing dropped=$third"
+}
+fn stopped(boom: bool) -> str needs { Env } {
+    try {
+        events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
+            // The worker is busy with `call_out`, which has no transaction, when the block ends.
+            outside.in_tx(0)?
+            for _ in 0..200 { if times(Notes.all(), "[nap]") == if boom { 2 } else { 1 } { break }; std.tasks.sleep(std.time.millis(5)) ?? break }
+            tagged.in_tx("follow")?
+            if boom { fail Boom {} }
+        } }?
+        "ok"
+    } catch { Boom {} => "boom", events.ListenerFailed { listener, error } => "$listener:$error", e => "sql $e" }
 }

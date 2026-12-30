@@ -21,7 +21,7 @@ fn demo(id: i64, qty: i64) needs { sql.Db, tx.Manager, events.Publisher, std.sys
     std.sys.Stdio.eprintln("order $id: $out")
 }
 /// The application itself. While it runs, a worker delivers the events.
-fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error } {
+fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error, events.ListenerFailed } {
     events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         demo(1, 4)
         demo(13, 4)
@@ -29,7 +29,7 @@ fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error } {
         std.tasks.sleep(std.time.millis(300)) ?? ()
     } }?
 }
-pub fn main() fails { sql.Error } {
+pub fn main() fails { sql.Error, events.ListenerFailed } {
     provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, Log.Stderr, Modules } {
         sql.exec_script(events.SCHEMA_SQLITE)?
         sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE stock(qty INTEGER NOT NULL); INSERT INTO stock VALUES(10)")?

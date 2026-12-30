@@ -26,7 +26,7 @@ provide { std.sys.Host, std.tasks.PoolTasks, MiLog,
           tx.pg.Open(tx.pg.config(url)?),
           events.Live, orders.Module, notify.Module } { serve()? }
 
-fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
+fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed, StartError } {
     events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         listen()?
     } }?
@@ -35,6 +35,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
 
 - `MiLog` es cualquier capa de `std.Log`. El esquema está en `events.SCHEMA_SQLITE` y `events.SCHEMA_PG`.
 - `with_delivery` entrega los eventos mientras dura el bloque. Si el bloque falla, el worker termina lo que tiene en curso y el error llega intacto.
+- **Al parar, un evento `Independent` que ya no se puede entregar queda en el log.** Si nadie recibe el log, `with_delivery` falla con `events.ListenerFailed` y el error `events.Stopped`.
 - **Si la aplicación publica y se olvida `with_delivery`, no compila.** Para tests, y para procesos que solo publican, se renuncia de forma explícita con `events.Publisher.WithoutDelivery`: las filas `AfterCommit` quedan guardadas para otro proceso, y cada listener `Independent` que no se ejecuta queda en el log. Si nadie recibe el log, publicar falla.
 - Las capas propias que publican van dentro del bloque, junto a `Publisher.WithDelivery`.
 

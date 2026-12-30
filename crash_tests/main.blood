@@ -80,7 +80,7 @@ const OPTIONS: events.DeliveryOptions = .{
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 fn count(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
 /// Delivers until nothing is left to do.
-fn serve(publishes: bool) needs { events.DeliveryNeeds, std.sys.Env, std.sys.Stdio } fails { sql.Error } {
+fn serve(publishes: bool) needs { events.DeliveryNeeds, std.sys.Env, std.sys.Stdio } fails { sql.Error, events.ListenerFailed } {
     events.with_delivery(OPTIONS) { worker =>
         if publishes { provide { events.Publisher.WithDelivery(worker) } { say(publishing()) } }
         for _ in 0..1500 {
@@ -101,7 +101,7 @@ fn show() needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
 priv struct Group { status: str, attempts: i64, error: str, n: i64 }
 
 const TABLES: str = "CREATE TABLE first_half(job BIGINT NOT NULL, name TEXT NOT NULL); CREATE TABLE second_half(job BIGINT NOT NULL, name TEXT NOT NULL)"
-fn command() needs { events.DeliveryNeeds, events.internal.Bus, std.sys.Env, std.sys.Stdio } fails { sql.Error } {
+fn command() needs { events.DeliveryNeeds, events.internal.Bus, std.sys.Env, std.sys.Stdio } fails { sql.Error, events.ListenerFailed } {
     let name = setting("NAME")
     match setting("DO") {
         // On the server's own database.
@@ -124,7 +124,7 @@ pub layer Log.Stderr: std.Log needs { std.sys.Stdio } {
     fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
     fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
 }
-pub fn main() fails { sql.Error } {
+pub fn main() fails { sql.Error, events.ListenerFailed } {
     let (crash_at, me) = provide { std.sys.Host } { (setting("CRASH_AT"), setting("NAME")) }
     provide { std.sys.Host, std.tasks.PoolTasks, Log.Stderr, Posix, Fate.Of(crash_at, me) } {
         let url = std.sys.Env.var("DB") ?? "crash.db"

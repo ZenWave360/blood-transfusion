@@ -135,14 +135,18 @@ pub struct DeliveryOptions {
 /// When `body` ends, also with an error, the worker finishes the listener it is running and the queued `Independent` ones.
 /// Publications not started yet stay stored. An error of `body` reaches the caller unchanged.
 /// It fails with `sql.Error` before running `body` if the publications cannot be read, for example without their table.
+/// It fails with `ListenerFailed`, error `events.Stopped`, when `body` succeeds but an `Independent` listener could not run
+/// because the worker had stopped, and nothing receives the log.
 @inline
-pub fn with_delivery<T>(options: DeliveryOptions = .{}, body: |Worker| -> T from { body } fails E) -> T needs { DeliveryNeeds } fails { sql.Error, E } {
+pub fn with_delivery<T>(options: DeliveryOptions = .{}, body: |Worker| -> T from { body } fails E) -> T needs { DeliveryNeeds } fails { sql.Error, ListenerFailed, E } {
     internal.check_log()?
     let stop = std.sync.Atomic.new<bool>(false)
-    scope {
+    let out = scope {
         let cancelled = std.tasks.scope_token()
         let worker = fork { internal.work(options, stop, cancelled) }
         defer { stop.store(true, .Release); internal.Inbox.ring(); std.tasks.Task.join_ok(move worker) }
         body(Worker { id: 0 })?
     }
+    internal.check_dropped()?
+    out
 }

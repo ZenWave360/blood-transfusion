@@ -85,7 +85,7 @@ provide { std.sys.Host, std.tasks.PoolTasks, MyLog,
           tx.pg.Open(tx.pg.config(url)?),
           events.Live, orders.Module, notify.Module } { serve()? }
 
-fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
+fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed, StartError } {
     events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         listen()?
     } }?
@@ -102,8 +102,8 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
 
 **`events.with_delivery`**
 - A worker delivers events while the block runs.
-- When the block ends, also with an error, the worker finishes the listener it is running and the queued `Independent` ones. Publications not started yet stay stored. An `Independent` event published during that last pass is not delivered, and is logged.
-- An error of the block reaches the caller unchanged. `sql.Error` is added: if the publications cannot be read, for example without their table, it fails before running the block.
+- When the block ends, also with an error, the worker finishes the listener it is running and the queued `Independent` ones. Publications not started yet stay stored. An `Independent` event published during that last pass is not delivered, and is logged. If nothing receives the log, `with_delivery` fails with `events.ListenerFailed`, error `events.Stopped`.
+- An error of the block reaches the caller unchanged. `sql.Error` and `events.ListenerFailed` are added, so the function that calls it declares both. If the publications cannot be read, for example without their table, it fails before running the block.
 - If the caller itself is cancelled, the running `AfterCommit` listener is undone and will be tried again.
 - A database error during delivery is logged, once until it changes.
 - A layer that publishes, such as a service with an `in_tx` function, is provided inside the block, next to `Publisher.WithDelivery`.
@@ -245,7 +245,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] An abandoned row can be listed and retried, with a new set of attempts and the same `event_id`.
 - [x] An error of the `with_delivery` block stops the worker cleanly and reaches the caller unchanged.
 - [x] An application that publishes without `with_delivery` or the opt-out does not compile.
-- [x] With the opt-out, no `Independent` event is lost silently.
+- [x] No `Independent` event is lost silently, with the opt-out or when the application stops.
 - [x] Two reads of a `tx.ReadOnly` function see the same data while another connection commits, and it cannot write or publish.
 - [x] `tx` can be used without `events`: the package does not depend on it.
 - [x] A project outside the repository can use the three packages from Git.

@@ -1,7 +1,7 @@
 namespace library_tests
 
 /// Two connections to a new file: one for the application, one that only sees committed rows.
-fn on_sqlite(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+fn on_sqlite(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, events.ListenerFailed, std.sys.IoError } {
     let dir = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close_quiet(move dir)
     let path = dir.join("test.db")?
@@ -121,3 +121,4 @@ test "sqlite: the commit fails after a nested rollback that failed" {
 test "sqlite: publications of other applications" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("publications of other applications")? == expected("publications of other applications") } }
 test "sqlite: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("no attempts left")? == expected("no attempts left") } }
 test "sqlite: recovery during a backlog" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("recovery during a backlog")? == expected("recovery during a backlog") } }
+test "sqlite: published while stopping, without a log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("published while stopping, without a log")? == expected("published while stopping, without a log") } }

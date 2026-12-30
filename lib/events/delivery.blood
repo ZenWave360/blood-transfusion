@@ -275,10 +275,18 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
         }
         if problem != "" || idle { last = problem }
     }
-    // Their queue is in memory: what stays in it is lost, so it must not be silent.
+    // Their queue is in memory: what stays in it is lost, so it must not be silent. Without a log it stays there for `check_dropped`.
     let _ = deliver_detached()
+    if std.Log.enabled(.Error, "events") {
+        for e in Detached.take() {
+            for s in independent(e.kind) { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
+        }
+    }
+}
+/// Fails when the worker dropped an event of an independent listener and nothing received its log.
+pub fn check_dropped() needs { UpperListeners, Detached } fails { events.ListenerFailed } {
     for e in Detached.take() {
-        for s in independent(e.kind) { std.Log.error("independent listener ${s.listener} did not run: published while the application stopped") }
+        for s in independent(e.kind) { fail events.ListenerFailed { listener: s.listener.clone(), error: "events.Stopped" } }
     }
 }
 /// Each pair of listener and event type is logged once.
