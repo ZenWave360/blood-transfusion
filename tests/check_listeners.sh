@@ -1,0 +1,60 @@
+#!/bin/sh
+# Tests check_listeners.sh on copies of this workspace, with and without mistakes. Run it from the workspace root.
+dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+# A small copy of the workspace, and a cache for it.
+mkdir "$dir/w"; cp -R check_listeners.sh package.lock lib examples "$dir/w/"
+sed 's/, "tests", "crash_tests"//' workspace.blood > "$dir/w/workspace.blood"
+export BLOOD_DB="$dir/store"
+shop="$dir/w/examples/shop"; notify="$shop/notify/notify.blood"; bad=0
+check() { got=$(cd "$dir/w" && sh ./check_listeners.sh "$@" 2>&1); code=$?; }
+# expect <what> <exit code> <text of the last answer>
+expect() {
+  if [ $code = "$2" ] && printf '%s\n' "$got" | grep -qF -- "$3"; then echo "ok   $1"
+  else echo "FAIL $1: exit $code instead of $2, or not: $3"; printf '%s\n' "$got" | tail -20; bad=1; fi
+}
+cp -R "$shop" "$dir/shop"
+
+# `orders` publishes and does not listen.
+check; expect "complete modules, one with no listeners" 0 "ok: 4 listeners, all of them provided"
+check app.main; expect "complete modules, by program" 0 "ok: 4 listeners, all of them provided"
+
+cat >> "$notify" <<'X'
+
+@derive(events.AfterCommit)
+pub fn forgotten(_e: orders.OrderPlaced) {}
+@derive(events.InTransaction)
+pub fn spare(_e: orders.OrderPlaced) {}
+pub bundle Spare = { spare.Listener }
+@derive(events.Independent)
+pub fn tested(_e: orders.OrderPlaced) {}
+@derive(events.AfterCommitWithoutTx)
+pub fn elsewhere(_e: orders.OrderPlaced) {}
+fn nothing() {}
+pub fn other_program() { provide { events.internal.UpperListeners.None, elsewhere.Listener } { nothing() } }
+X
+cat > "$shop/notify/notify_tests.blood" <<'X'
+namespace notify
+@derive(events.Independent)
+pub fn only_for_tests(_e: orders.OrderPlaced) {}
+test "provides two" { provide { events.internal.UpperListeners.None, tested.Listener, only_for_tests.Listener } { nothing() } }
+X
+check
+expect "a listener in no bundle" 1 "missing: notify.forgotten, in module notify (examples/shop/notify/notify.blood:"
+expect "  why" 1 "it is in no bundle"
+expect "a listener in a bundle that no program provides" 1 "it is in notify.Spare, but no program provides that"
+expect "a listener that only a test provides" 1 "missing: notify.tested"
+expect "nothing else" 1 "3 of 9 listeners would never run"
+check app.main
+expect "a listener that only another program provides" 1 "missing: notify.elsewhere"
+
+echo 'fn broken() { nowhere() }' >> "$notify"
+check; expect "code that does not compile" 2 "the workspace does not compile"
+
+rm -r "$shop"; cp -R "$dir/shop" "$shop"
+for f in "$notify" "$shop/inventory/inventory.blood"; do
+  sed '/^@derive(events\./d; s/, [a-z_]*\.Listener//g; s/{ [a-z_]*\.Listener }/{ Nothing.Here }/' "$f" > "$dir/f" && cp "$dir/f" "$f"
+done
+# A bundle cannot be empty.
+printf '\npub service Nothing { fn nothing() }\npub layer Nothing.Here: Nothing { fn nothing() {} }\n' >> "$shop/inventory/inventory.blood"
+check; expect "no listeners at all" 0 "ok: there are no listeners"
+exit $bad

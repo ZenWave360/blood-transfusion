@@ -98,7 +98,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, StartError } {
 |---|---|
 | the log, `tx.sqlite.Join` or `events.Live` | it does not compile |
 | `events.with_delivery`, and the application publishes | it does not compile: nothing provides `events.Publisher` |
-| the bundle of a module | **it compiles, and its listeners never run** (milestone 4) |
+| the bundle of a module | it compiles, and its listeners never run: `check_listeners.sh` fails |
 
 **`events.with_delivery`**
 - A worker delivers events while the block runs.
@@ -246,7 +246,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 
 ## 8. Implemented today
 
-Milestones 1 to 3 are done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
+Milestones 1 to 4 are done, checked with Blood 0.0.25 on SQLite on disk and PostgreSQL 16.3:
 - `in_tx` and the delivery of `AfterCommit` rows both use the joining layer. A listener's writes, its events and the row's status commit together.
 - The after-commit signal, the qualified code `events.UndecodablePayload`, and a log entry in `std.Log` for each failed `Independent` listener. `std.Log` discards everything unless the application provides a layer. A `main` that only declares `needs { std.Log }` compiles and loses them.
 - Writes outside a transaction are refused, as section 6 says. `Independent` and `AfterCommitWithoutTx` listeners sit above the publisher, in their own chain.
@@ -254,7 +254,9 @@ Milestones 1 to 3 are done, checked with Blood 0.0.25 on SQLite on disk and Post
 - The registry lifecycle of section 5. `tests/` covers each transition on both databases.
 - Crashes are real: `crash_tests/run.sh` kills processes with SIGKILL after the commit, during a listener, after its work, after an external call, and before and after the `in_tx` that publishes the answer. It also lets a listener trap until it is abandoned, and has two processes compete for 300 rows on PostgreSQL, one of them killed.
 
-Not done: detecting a forgotten listener (milestone 4), and CI (milestone 5).
+- `check_listeners.sh` finds listeners that are derived but not provided. `tests/check_listeners.sh` tests it.
+
+Not done: CI (milestone 5).
 
 ## 9. How it works, and limits of Blood 0.0.25
 
@@ -277,11 +279,14 @@ Not done: detecting a forgotten listener (milestone 4), and CI (milestone 5).
 - **Order is not guaranteed.** A retried event is delivered after later ones, and two instances deliver at the same time.
 - **The bus cannot ask the listeners above it who they are,** because they need the bus, and that would be a cycle. So each publisher, which is above all of them, passes their list down with the event. That is how `AfterCommitWithoutTx` listeners can publish. There is no registry.
 - `sql.sqlite` has a single writer. While a listener's transaction is open, every other write in the application waits.
+- **Blood cannot reject a forgotten listener by itself.** A derive sees one function, not the program. `blood check` accepts a layer that nobody provides. `blood lint --dead` reports a bundle that nobody uses, but treats every function with a derive as used. So `check_listeners.sh` asks the compiler, with `blood show --callers`, which listeners exist and who provides them, directly or through bundles and functions. It fails with the name, the module, the place and the reason. With program names, as in `./check_listeners.sh app.main`, one of those programs must provide each listener. Without them, any function outside the tests is enough.
+  - It is a separate command: an application that does not run it is not protected.
+  - It proves that a program refers to the listener, not that the code providing it runs.
 
 ## 10. Open questions
 
 1. *Resolved in milestone 1:* the joining layer of section 3. The comparison is in [experiments/m1](../experiments/m1/README.md).
-2. How is a forgotten listener detected? `gen_listeners.sh` can write the bundle, but it is optional.
+2. *Resolved in milestone 4:* `check_listeners.sh` detects a forgotten listener. See section 9.
 3. *Resolved in milestone 1:* listeners are provided outside the use case, so it no longer declares their services.
 4. *Resolved in milestone 3:* a listener reads `event_id` from `events.Delivery`.
 
@@ -290,5 +295,5 @@ Not done: detecting a forgotten listener (milestone 4), and CI (milestone 5).
 1. **Joining the transaction.** Done.
 2. **Library structure.** Done: library apart from the examples, public names, `with_delivery`, read-only transactions.
 3. **Durability.** Done. The registry lifecycle on SQLite on disk and PostgreSQL: the dispatcher queue, claims, leases, retries, abandonment, recovery, retention, and listeners outside a transaction.
-4. **Forgotten listeners.** Resolve open question 2.
+4. **Forgotten listeners.** Done: `check_listeners.sh`.
 5. **Release.** README, runnable example and CI.
