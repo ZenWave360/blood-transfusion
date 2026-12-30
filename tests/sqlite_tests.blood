@@ -122,3 +122,13 @@ test "sqlite: publications of other applications" { provide { std.sys.Host, std.
 test "sqlite: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("no attempts left")? == expected("no attempts left") } }
 test "sqlite: recovery during a backlog" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("recovery during a backlog")? == expected("recovery during a backlog") } }
 test "sqlite: published while stopping, without a log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("published while stopping, without a log")? == expected("published while stopping, without a log") } }
+fn starts(by_script: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("app.db")?
+    let out = ""
+    for id in 1i64..3 { out.push("${provide { std.Log.Null, sql.sqlite.Open(path, .{}), tx.sqlite.Join, events.Live, keep_order.Listener } { start(id, by_script && id == 1) }} | ") }
+    out
+}
+test "sqlite: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts(false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
+test "sqlite: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts(true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }

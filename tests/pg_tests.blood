@@ -232,3 +232,20 @@ test "pg: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks } { as
 test "pg: recovery during a backlog" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("recovery during a backlog", "transfusion_test_recovery_during_a_backlog", "")? == expected("recovery during a backlog") } }
 @tag("postgres")
 test "pg: published while stopping, without a log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("published while stopping, without a log", "transfusion_test_published_while_stopping_without_a_log", "")? == expected("published while stopping, without a log") } }
+/// An empty database.
+fn new_db(db: str) needs { Net } fails { sql.Error } {
+    provide { sql.pg.Open(tx.pg.config(server("postgres"))?) } {
+        sql.exec_script("DROP DATABASE IF EXISTS $db WITH (FORCE)")?
+        sql.exec_script("CREATE DATABASE $db")?
+    }
+}
+fn starts_pg(db: str, by_script: bool) -> str needs { Net } fails { sql.Error } {
+    new_db(db)?
+    let out = ""
+    for id in 1i64..3 { out.push("${provide { std.Log.Null, tx.pg.Open(tx.pg.config(server(db))?), events.Live, keep_order.Listener } { start(id, by_script && id == 1) }} | ") }
+    out
+}
+@tag("postgres")
+test "pg: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts", false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
+@tag("postgres")
+test "pg: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts_again", true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }

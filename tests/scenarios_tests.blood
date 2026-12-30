@@ -835,3 +835,26 @@ fn stopped(boom: bool) -> str needs { Env } {
         "ok"
     } catch { Boom {} => "boom", events.ListenerFailed { listener, error } => "$listener:$error", e => "sql $e" }
 }
+
+// Starting an application, as the README says. Each call is a new process, as far as the database knows.
+
+@derive(events.AfterCommit)
+pub fn keep_order(e: OrderPlaced) needs { sql.Db } fails { sql.Error } { let _ = sql"INSERT INTO kept(id) VALUES(${e.id})".exec()? }
+@derive(tx.Transactional)
+fn order(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(OrderPlaced { id, qty: 1 })? }
+/// `by_script` creates the table of the library in the other way first, twice.
+pub fn start(id: i64, by_script: bool) -> str needs { events.DeliveryNeeds } {
+    let schema = if sql.Db.dialect() is .Sqlite { events.SCHEMA_SQLITE } else { events.SCHEMA_PG }
+    try {
+        if by_script { sql.exec_script(schema)?; sql.exec_script(schema)? }
+        let applied = sql.migrate([
+            sql.Migration { version: 1, name: "events", up: schema },
+            sql.Migration { version: 2, name: "orders", up: "CREATE TABLE kept(id BIGINT PRIMARY KEY)" },
+        ])?
+        events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
+            order.in_tx(id)?
+            until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", id)
+        } }?
+        "applied=$applied kept=${n("SELECT count(*) FROM kept")?}"
+    } catch { events.ListenerFailed { error, .. } => error, e => "$e" }
+}

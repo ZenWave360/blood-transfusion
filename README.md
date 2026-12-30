@@ -27,13 +27,19 @@ provide { std.sys.Host, std.tasks.PoolTasks, MiLog,
           events.Live, orders.Module, notify.Module } { serve()? }
 
 fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed, StartError } {
+    // Creates what is missing, on every start.
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "events", up: events.SCHEMA_SQLITE },   // PostgreSQL: events.SCHEMA_PG
+        sql.Migration { version: 2, name: "orders", up: "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL)" },
+    ])?
     events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         listen()?
     } }?
 }
 ```
 
-- `MiLog` es cualquier capa de `std.Log`. El esquema está en `events.SCHEMA_SQLITE` y `events.SCHEMA_PG`.
+- `MiLog` es cualquier capa de `std.Log`.
+- **`sql.migrate` crea las tablas la primera vez y no hace nada en los demás arranques.** `events.SCHEMA_SQLITE` o `events.SCHEMA_PG` es una migración más de tu aplicación: elige su número y no cambies las ya aplicadas. Solo admite un proceso migrando a la vez. Si varias instancias arrancan juntas con la base de datos vacía, alguna puede fallar y hay que volver a arrancarla.
 - `with_delivery` entrega los eventos mientras dura el bloque. Si el bloque falla, el worker termina lo que tiene en curso y el error llega intacto.
 - **Al parar, un evento `Independent` que ya no se puede entregar queda en el log.** Si nadie recibe el log, `with_delivery` falla con `events.ListenerFailed` y el error `events.Stopped`.
 - **Si la aplicación publica y se olvida `with_delivery`, no compila.** Para tests, y para procesos que solo publican, se renuncia de forma explícita con `events.Publisher.WithoutDelivery`: las filas `AfterCommit` quedan guardadas para otro proceso, y cada listener `Independent` que no se ejecuta queda en el log. Si nadie recibe el log, publicar falla.

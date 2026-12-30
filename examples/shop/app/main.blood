@@ -20,6 +20,13 @@ fn demo(id: i64, qty: i64) needs { sql.Db, tx.Manager, events.Publisher, std.sys
     let out = try { place_order(id, qty)?; "committed" } catch { events.ListenerFailed { error, .. } => error, _ => "sql error" }
     std.sys.Stdio.eprintln("order $id: $out")
 }
+/// Creates what is missing, on every start.
+fn migrate() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "events", up: events.SCHEMA_SQLITE },
+        sql.Migration { version: 2, name: "shop", up: "CREATE TABLE orders(id INTEGER PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE stock(qty INTEGER NOT NULL); INSERT INTO stock VALUES(10)" },
+    ])?
+}
 /// The application itself. While it runs, a worker delivers the events.
 fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error, events.ListenerFailed } {
     events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
@@ -31,8 +38,7 @@ fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error, even
 }
 pub fn main() fails { sql.Error, events.ListenerFailed } {
     provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, Log.Stderr, Modules } {
-        sql.exec_script(events.SCHEMA_SQLITE)?
-        sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE stock(qty INTEGER NOT NULL); INSERT INTO stock VALUES(10)")?
+        migrate()?
         serve()?
         for p in sql"SELECT * FROM event_publication ORDER BY publication_date, rowid".query_as<events.Publication>()? {
             std.sys.Stdio.eprintln("${p.subscriber_id} ${p.status} ${p.last_error ?? ""}")

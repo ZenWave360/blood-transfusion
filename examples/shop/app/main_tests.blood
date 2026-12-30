@@ -1,8 +1,9 @@
 namespace app
 
 fn setup() needs { sql.Db } fails { sql.Error } {
-    sql.exec_script(events.SCHEMA_SQLITE)?
-    sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE stock(qty INTEGER NOT NULL); INSERT INTO stock VALUES(10)")?
+    migrate()?
+    // The second start.
+    migrate()?
 }
 fn count(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
 

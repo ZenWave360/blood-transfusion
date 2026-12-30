@@ -86,6 +86,11 @@ provide { std.sys.Host, std.tasks.PoolTasks, MyLog,
           events.Live, orders.Module, notify.Module } { serve()? }
 
 fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed, StartError } {
+    // Creates what is missing, on every start.
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "events", up: events.SCHEMA_SQLITE },   // PostgreSQL: events.SCHEMA_PG
+        sql.Migration { version: 2, name: "orders", up: "CREATE TABLE orders(id BIGINT PRIMARY KEY, qty BIGINT NOT NULL)" },
+    ])?
     events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         listen()?
     } }?
@@ -200,7 +205,8 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 - **PostgreSQL enforces it.** A query outside a transaction runs in a read-only one, in the same round trip. The server refuses `INSERT ... RETURNING`, a `WITH` that writes, and a `SELECT` that calls a writing function.
 - **On SQLite it is a check of the SQL text.** It accepts one `SELECT`, one `VALUES`, or one `WITH` without writing keywords, not even as names. It rejects everything else, including several statements in one text and unusual reads such as `EXPLAIN` and `PRAGMA`. It is a second barrier for a write hidden in a query: the driver of Blood 0.0.25 refuses the ones we tried, as the tests show.
 - **`SELECT ... FOR UPDATE` needs `in_tx`.** PostgreSQL refuses it outside. SQLite has no such statement.
-- **Creating the schema at startup** works outside `in_tx` with `sql.exec_script` and with `sql.migrate`. `sql.migrate` creates its own table first, and that one statement is allowed by comparing its whole text, on both databases. If a later Blood version changes that text, `sql.migrate` fails with `sql.Error.Transaction` until the library is updated.
+- **Creating the schema at startup.** `sql.migrate` is the recommended way, on every start: it applies only what is missing. The schema of the library is one migration of the application, and its text never changes, because `sql.migrate` checks a checksum. A database that got its table from `sql.exec_script` can start using `sql.migrate`. `sql.migrate` expects one migrating process at a time (from its documentation).
+- **How it passes.** It works outside `in_tx` with `sql.exec_script` and with `sql.migrate`. `sql.migrate` creates its own table first, and that one statement is allowed by comparing its whole text, on both databases. If a later Blood version changes that text, `sql.migrate` fails with `sql.Error.Transaction` until the library is updated.
 
 **`tx.ReadOnly`: several reads, one snapshot.** Reads outside `in_tx` cannot write either, but each one sees the newest data. Inside a read-only transaction another connection's commits are not seen. For a single query it is not worth it: it adds the round trips of a transaction.
 - A read-only function that needs `tx.Current` or `tx.Manager` does not compile. So it cannot publish, or call an `in_tx` function. It calls other read-only functions without `in_tx`.
@@ -239,6 +245,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] With no failures, delivery runs no periodic query for committed events.
 - [x] A due retry does not wait for a backlog of new rows, and the backlog is not taken for stale rows.
 - [x] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
+- [x] The example of section 3 starts from an empty database, and starts again on the same one.
 - [x] A `PUBLISHED` row is delivered after closing and reopening the application.
 - [x] A listener that always traps ends as `ABANDONED` after the maximum.
 - [x] No row is attempted more than `max_attempts` times, however many are due at once.
