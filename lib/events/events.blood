@@ -92,6 +92,10 @@ pub struct DeliveryOptions {
     /// The wait before the second attempt. It doubles each time, up to `max_retry`.
     pub first_retry: std.time.Duration = std.time.seconds(10),
     pub max_retry: std.time.Duration = std.time.seconds(3600),
+    /// How often to look for interrupted publications. It also happens at the start.
+    pub recover_every: std.time.Duration = std.time.seconds(60),
+    /// A publication that nobody has attempted for this long is scheduled again. This does not count as an attempt.
+    pub stale_after: std.time.Duration = std.time.seconds(300),
 }
 
 /// Runs `body` while a worker delivers events to the `AfterCommit` and `Independent` listeners.

@@ -182,9 +182,8 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
 /// How many rows one search brings.
 priv const BATCH: i64 = 100
 priv const AFTER_AN_ERROR: std.time.Duration = std.time.seconds(1)
-/// Between two looks at retries that are due but that another instance is handling.
+/// The shortest time between two looks for retries, unless there were too many for one.
 priv const PAUSE_MS: i64 = 100
-priv const IDLE: std.time.Duration = std.time.seconds(3600)
 priv fn after(d: std.time.Duration) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + std.num.max<i64>(d.ns, 0).to_u64() }
 
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
@@ -197,7 +196,7 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
     // The table is only searched for new rows at the start, after a full inbox and after a database error.
     // Otherwise each commit brings its ids.
     let search = true
-    // When to look for retries, on the monotonic clock.
+    // When to look for retries and interrupted publications, on the monotonic clock.
     let look_at: u64 = 0
     while !stop.load(.Acquire) && !cancelled.is_cancelled() {
         let _ = deliver_detached()
@@ -211,17 +210,19 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
                 if missed { search = true }
                 at = 0
                 todo = ids
-                if std.sys.Clock.now() >= look_at {
+                if search {
+                    // Before the recovery, which would take old rows for stale ones.
+                    let found = waiting(mine, BATCH)?
+                    for id in found { todo.push(id.clone()) }
+                    search = found.len() == BATCH.to_u64()
+                } else if std.sys.Clock.now() >= look_at {
                     let r = recover.in_tx(mine, options, BATCH)?
                     for a in r.abandoned { log_abandoned(a) }
                     for id in r.ids { todo.push(id.clone()) }
-                    let next = if r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(next_due(mine)? ?? IDLE.ns / 1000000, PAUSE_MS) }
-                    look_at = after(std.time.millis(std.num.min<i64>(next, IDLE.ns / 1000000)))
-                }
-                if todo.len() == 0 && search {
                     report_unknown(mine, mut reported)?
-                    todo = waiting(mine, BATCH)?
-                    search = todo.len() == BATCH.to_u64()
+                    let every = options.recover_every.ns / 1000000
+                    let next = if r.ids.len() == BATCH.to_u64() { 0 } else { std.num.max<i64>(std.num.min<i64>(next_due(mine)? ?? every, every), PAUSE_MS) }
+                    look_at = after(std.time.millis(next))
                 }
                 idle = todo.len() == 0
             }

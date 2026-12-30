@@ -206,3 +206,5 @@ test "pg: full inbox" { provide { std.sys.Host, std.tasks.PoolTasks } { assert o
 test "pg: retries" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retries", "transfusion_test_retries", "")? == expected("retries") } }
 @tag("postgres")
 test "pg: abandoned" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("abandoned", "transfusion_test_abandoned", "")? == expected("abandoned") } }
+@tag("postgres")
+test "pg: recovery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("recovery", "transfusion_test_recovery", "")? == expected("recovery") } }

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["lib/*", "examples/shop/*", "tests"]
+    members: ["lib/*", "examples/shop/*", "tests", "crash_tests"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
         Grant { via: ["sql.pg", "tls"], caps: [.Fs] }

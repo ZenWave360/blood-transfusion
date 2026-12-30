@@ -1,0 +1,112 @@
+/// One application process that dies where `CRASH_AT` says. `run.sh` starts it, looks at what it left and starts it again.
+namespace crash_tests
+
+@derive(std.Json, events.Event)
+pub struct Job { pub id: i64 }
+/// Its listener always traps.
+@derive(std.Json, events.Event)
+pub struct Poison { pub id: i64 }
+
+/// Where this process dies, and who it is.
+pub service Fate { fn here(place: str); fn name() -> str }
+pub layer Fate.Of(crash_at: str, me: str): Fate needs { Posix } {
+    /// SIGKILL: nothing gets the chance to clean up.
+    fn here(place: str) { if crash_at == place { let _ = Posix.kill(Posix.getpid(), 9) } }
+    fn name() -> str { me.clone() }
+}
+priv fn setting(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+/// `std.sys.Process` cannot be used from the worker's task.
+pub shareable extern service Posix {
+    fn getpid() -> i32 = "getpid";
+    fn kill(pid: i32, sig: i32) -> i32 = "kill";
+}
+/// Dies when the transaction is already committed and the worker does not know yet.
+pub layer DiesAfterCommit: tx.CommitSignal needs { tx.CommitSignal, Fate } {
+    fn committed(notes: Vec<tx.Note>) { Fate.here("after commit"); tx.CommitSignal.committed(notes) }
+}
+
+/// Two writes, so a half done job would show.
+@derive(events.AfterCommit)
+pub fn work(e: Job) needs { sql.Db, Fate } fails { sql.Error } {
+    let _ = sql"INSERT INTO first_half(job, name) VALUES(${e.id}, ${Fate.name()})".exec()?
+    Fate.here("during")
+    let _ = sql"INSERT INTO second_half(job, name) VALUES(${e.id}, ${Fate.name()})".exec()?
+    Fate.here("after work")
+}
+@derive(events.AfterCommit)
+pub fn trap(e: Poison) { let one = [1u64]; let _ = one[one.len() + e.id.to_u64()] }
+pub bundle Module = { work.Listener, trap.Listener }
+
+@derive(tx.Transactional)
+fn publish(jobs: i64, poison: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    for id in 0..poison { events.publish(Poison { id })? }
+    for id in 0..jobs { events.publish(Job { id })? }
+}
+fn publishing() -> str needs { sql.Db, tx.Manager, events.Publisher, std.sys.Env } {
+    let jobs = number("JOBS")
+    try { publish.in_tx(jobs, number("POISON"))?; "published" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
+}
+fn number(name: str) -> i64 needs { std.sys.Env } { let s = std.sys.Env.var(name) ?? "0"; std.num.parse_i64(s) ?? 0 }
+
+const OPTIONS: events.DeliveryOptions = .{
+    lease: std.time.millis(1500), max_attempts: 3, first_retry: std.time.millis(50), max_retry: std.time.millis(100),
+    recover_every: std.time.millis(500), stale_after: std.time.millis(500),
+}
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+fn count(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
+/// Delivers until nothing is left to do.
+fn serve(publishes: bool) needs { events.DeliveryNeeds, std.sys.Env, std.sys.Stdio } fails { sql.Error } {
+    events.with_delivery(OPTIONS) { worker =>
+        if publishes { provide { events.Publisher.WithDelivery(worker) } { say(publishing()) } }
+        for _ in 0..1500 {
+            if count("SELECT count(*) FROM event_publication WHERE status NOT IN ('COMPLETED', 'ABANDONED')")? == 0 { break }
+            std.tasks.sleep(std.time.millis(10)) ?? break
+        }
+    }?
+}
+/// What the database holds, on one line.
+fn show() needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let out = "first=${count("SELECT count(*) FROM first_half")?} second=${count("SELECT count(*) FROM second_half")?} jobs=${count("SELECT count(DISTINCT job) FROM second_half")?} workers=${count("SELECT count(DISTINCT name) FROM second_half")?}"
+    for g in sql"SELECT status, completion_attempts AS attempts, COALESCE(last_error, '') AS error, count(*) AS n FROM event_publication GROUP BY status, completion_attempts, last_error ORDER BY status, completion_attempts, error".query_as<Group>()? {
+        out.push(" | ${g.n} ${g.status} attempts=${g.attempts}${if g.error == "" { "" } else { " ${g.error}" }}")
+    }
+    say(out.trim())
+}
+@derive(sql.Row)
+priv struct Group { status: str, attempts: i64, error: str, n: i64 }
+
+const TABLES: str = "CREATE TABLE first_half(job BIGINT NOT NULL, name TEXT NOT NULL); CREATE TABLE second_half(job BIGINT NOT NULL, name TEXT NOT NULL)"
+fn command() needs { events.DeliveryNeeds, events.internal.Bus, std.sys.Env, std.sys.Stdio } fails { sql.Error } {
+    let name = setting("NAME")
+    match setting("DO") {
+        // On the server's own database.
+        "create" => { sql.exec_script("DROP DATABASE IF EXISTS $name WITH (FORCE)")?; sql.exec_script("CREATE DATABASE $name")? }
+        "drop" => sql.exec_script("DROP DATABASE $name WITH (FORCE)")?
+        "setup" => {
+            sql.exec_script(if sql.Db.dialect() is .Sqlite { events.SCHEMA_SQLITE } else { events.SCHEMA_PG })?
+            sql.exec_script(TABLES)?
+        }
+        "publish" => provide { events.Publisher.WithoutDelivery } { say(publishing()) }
+        "publish and serve" => serve(true)?
+        "serve" => serve(false)?
+        _ => show()?
+    }
+}
+/// Its log goes to standard error.
+pub layer Log.Stderr: std.Log needs { std.sys.Stdio } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { std.sys.Stdio.eprintln(msg) }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+pub fn main() fails { sql.Error } {
+    let (crash_at, me) = provide { std.sys.Host } { (setting("CRASH_AT"), setting("NAME")) }
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Stderr, Posix, Fate.Of(crash_at, me) } {
+        let url = std.sys.Env.var("DB") ?? "crash.db"
+        if url.starts_with("postgres") {
+            provide { tx.pg.Open(tx.pg.config(url)?), events.Live, DiesAfterCommit, Module } { command()? }
+        } else {
+            provide { sql.sqlite.Open(url, .{}), tx.sqlite.Join, events.Live, DiesAfterCommit, Module } { command()? }
+        }
+    }
+}
