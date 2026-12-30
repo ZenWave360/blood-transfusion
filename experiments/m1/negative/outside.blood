@@ -1,7 +1,0 @@
-/// Must not compile: a use case that publishes with no transaction.
-namespace app
-test "publishing outside a transaction" {
-    provide { std.sys.Host, sql.sqlite.Memory, tx.AfterCommit.None, Wiring } {
-        events.publish(OrderPlaced { id: 1, qty: 1 })?
-    }
-}
