@@ -41,11 +41,32 @@ pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails 
 @derive(Eq, Show)
 pub struct ListenerFailed { pub listener: str, pub error: str }
 
-/// One row per (event, listener).
+/// One stored publication: an event for one `AfterCommit` listener, the subscriber. For reading; the library writes it.
+/// `status` is PUBLISHED, PROCESSING, COMPLETED, FAILED, RESUBMITTED or ABANDONED.
 @derive(sql.Row, Show)
-pub struct Publication { pub id: i64, pub listener: str, pub kind: str, pub payload: str, pub status: str, pub error: str }
-pub const SCHEMA_SQLITE: str = "CREATE TABLE event_publication(id INTEGER PRIMARY KEY, listener TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL)"
-pub const SCHEMA_PG: str = "CREATE TABLE event_publication(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, listener TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL)"
+pub struct Publication {
+    pub id: str, pub event_id: str, pub subscriber_id: str, pub event_type: str, pub serialized_event: str,
+    pub status: str, pub completion_attempts: i64, pub last_error: Option<str>,
+}
+/// The table. Its times are UTC milliseconds on SQLite.
+pub const SCHEMA_SQLITE: str = """
+CREATE TABLE event_publication(
+    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, subscriber_id TEXT NOT NULL, event_type TEXT NOT NULL, serialized_event TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('PUBLISHED', 'PROCESSING', 'COMPLETED', 'FAILED', 'RESUBMITTED', 'ABANDONED')),
+    completion_attempts INTEGER NOT NULL, publication_date INTEGER NOT NULL, processing_started_at INTEGER, completion_date INTEGER,
+    last_failure_date INTEGER, last_resubmission_date INTEGER, next_attempt_at INTEGER, lease_until INTEGER, attempt_token TEXT, last_error TEXT,
+    UNIQUE (event_id, subscriber_id));
+CREATE INDEX event_publication_open ON event_publication(status, publication_date) WHERE status <> 'COMPLETED'
+"""
+pub const SCHEMA_PG: str = """
+CREATE TABLE event_publication(
+    id UUID PRIMARY KEY, event_id UUID NOT NULL, subscriber_id TEXT NOT NULL, event_type TEXT NOT NULL, serialized_event TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('PUBLISHED', 'PROCESSING', 'COMPLETED', 'FAILED', 'RESUBMITTED', 'ABANDONED')),
+    completion_attempts BIGINT NOT NULL, publication_date TIMESTAMPTZ NOT NULL, processing_started_at TIMESTAMPTZ, completion_date TIMESTAMPTZ,
+    last_failure_date TIMESTAMPTZ, last_resubmission_date TIMESTAMPTZ, next_attempt_at TIMESTAMPTZ, lease_until TIMESTAMPTZ, attempt_token UUID, last_error TEXT,
+    UNIQUE (event_id, subscriber_id));
+CREATE INDEX event_publication_open ON event_publication(status, publication_date) WHERE status <> 'COMPLETED'
+"""
 
 @deriver(internal.derive_event)
 pub trait Event { fn kind(probe: Option<Self>) -> str }

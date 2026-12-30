@@ -34,8 +34,8 @@ pub fn main() fails { sql.Error } {
         sql.exec_script(events.SCHEMA_SQLITE)?
         sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE stock(qty INTEGER NOT NULL); INSERT INTO stock VALUES(10)")?
         serve()?
-        for p in sql"SELECT id, listener, kind, payload, status, error FROM event_publication ORDER BY id".query_as<events.Publication>()? {
-            std.sys.Stdio.eprintln("${p.id} ${p.listener} ${p.status} ${p.error}")
+        for p in sql"SELECT * FROM event_publication ORDER BY publication_date, rowid".query_as<events.Publication>()? {
+            std.sys.Stdio.eprintln("${p.subscriber_id} ${p.status} ${p.last_error ?? ""}")
         }
     }
 }

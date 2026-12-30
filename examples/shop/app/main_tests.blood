@@ -11,10 +11,10 @@ test "commit: in-tx listener writes with the order; after-commit ones wait, then
         setup()?
         place_order(13, 4)?
         assert count("SELECT qty FROM stock")? == 6
-        assert count("SELECT count(*) FROM event_publication WHERE status = 'pending'")? == 2
+        assert count("SELECT count(*) FROM event_publication WHERE status = 'PUBLISHED'")? == 2
         assert events.internal.deliver_pending()? == 2
-        assert count("SELECT count(*) FROM event_publication WHERE listener = 'notify.send_confirmation' AND status = 'error' AND error = 'notify.MailError.Down'")? == 1
-        assert count("SELECT count(*) FROM event_publication WHERE listener = 'notify.count_order' AND status = 'processed'")? == 1
+        assert count("SELECT count(*) FROM event_publication WHERE subscriber_id = 'notify.send_confirmation' AND status = 'FAILED' AND last_error = 'notify.MailError.Down'")? == 1
+        assert count("SELECT count(*) FROM event_publication WHERE subscriber_id = 'notify.count_order' AND status = 'COMPLETED'")? == 1
         assert events.internal.deliver_pending()? == 0
     }
 }

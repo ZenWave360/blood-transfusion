@@ -1,9 +1,6 @@
 /// Publishing, the publication log and delivery.
 namespace events.internal
 
-@derive(sql.Row)
-priv struct Key { id: i64 }
-
 /// Topic of the after-commit notes that name a new publication row.
 pub const PUBLISHED: str = "events.published"
 /// Events published by a listener, until the publisher that called it takes them.
@@ -62,12 +59,14 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
             Detached.push(now)
             let subs: Vec<Subscription> = []
             Listeners.subscriptions(now.kind, mut subs)
+            let event_id = ""
             for s in subs {
                 match s.phase {
                     .InTransaction | .Independent => ()
                     .AfterCommit => {
-                        let row = sql"INSERT INTO event_publication(listener, kind, payload, status, error) VALUES(${s.listener}, ${now.kind}, ${now.payload}, 'pending', '') RETURNING id".returning_one<Key>()?
-                        tx.Manager.remember(tx.Note { topic: PUBLISHED, id: row.id, data: "" })?
+                        let row = register(event_id, s.listener, now)?
+                        event_id = row.event_id.clone()
+                        tx.Manager.remember(tx.Note { topic: PUBLISHED, id: 0, data: row.id.clone() })?
                     }
                 }
             }
@@ -83,27 +82,21 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
 /// One listener, its writes, its events and its status, in one transaction.
 @derive(tx.Transactional)
 fn attempt(p: events.Publication) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
-    for more in invoke(p.listener, Envelope { kind: p.kind.clone(), payload: p.payload.clone() })? { Bus.publish_envelope(more)? }
-    let _ = sql"UPDATE event_publication SET status = 'processed', error = '' WHERE id = ${p.id}".exec()?
-}
-
-@derive(tx.Transactional)
-fn record_error(id: i64, error: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE event_publication SET status = 'error', error = $error WHERE id = $id".exec()?
+    for more in invoke(p.subscriber_id, Envelope { kind: p.event_type.clone(), payload: p.serialized_event.clone() })? { Bus.publish_envelope(more)? }
+    complete(p.id)?
 }
 
 /// Delivers every pending publication and records how each listener ended.
 pub fn deliver_pending() -> u64 needs { Listeners, Bus, sql.Db, tx.Manager } fails { sql.Error } { deliver_while({ => false }, { => false })? }
 
-/// The same, until it is told to stop. A listener that was cancelled did not fail: its publication stays pending.
+/// The same, until it is told to stop. A listener that was cancelled did not fail: its publication stays PUBLISHED.
 priv fn deliver_while(stopping: || -> bool, cancelled: || -> bool) -> u64 needs { Listeners, Bus, sql.Db, tx.Manager } fails { sql.Error } {
-    let rows = sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE status = 'pending' ORDER BY id".query_as<events.Publication>()?
     let done: u64 = 0
-    for p in rows {
+    for p in published()? {
         if stopping() || cancelled() { break }
         let error = try { attempt.in_tx(p)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
         if error != "" && cancelled() { break }
-        if error != "" { record_error.in_tx(p.id, error)? }
+        if error != "" { record_failure.in_tx(p.id, error)? }
         done += 1
     }
     done
@@ -127,9 +120,6 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
     }
     bad
 }
-
-/// Fails if the publications cannot be read.
-pub fn check_log() needs { sql.Db } fails { sql.Error } { let _ = sql.scalar<i64>("SELECT count(*) FROM event_publication WHERE id = 0", [])? }
 
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
 pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {

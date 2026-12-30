@@ -56,9 +56,9 @@ pub fn expected(name: str) -> str {
         "commit" => "ok orders=1 stock=96 audit=1 publications=1 [events.published=1 orders=1 publications=1]"
         "nested, inner failure" => "ok orders=1 stock=99 audit=1 publications=1 [events.published=1 orders=1 publications=1]"
         "nested, outer failure" => "boom orders=0 stock=100 audit=0 publications=0 "
-        "delivery fails" => "delivered=1 shipments=0 error:library_tests.Boom"
-        "delivery succeeds" => "delivered=1 shipments=1 processed: pending: pending:"
-        "bad rows" => "delivered=3 error:events.UndecodablePayload error:unknown listener processed:"
+        "delivery fails" => "delivered=1 shipments=0 FAILED:library_tests.Boom"
+        "delivery succeeds" => "delivered=1 shipments=1 COMPLETED: PUBLISHED: PUBLISHED:"
+        "bad rows" => "delivered=3 FAILED:events.UndecodablePayload FAILED:unknown listener COMPLETED:"
         "independent" => "library_tests.OutOfStock failed=1 [error independent listener library_tests.always_fails failed: library_tests.Boom]"
         "listener with a nested transaction" => "ok {\"tag\":\"kept\"}"
         "parallel" => "boom ok orders=1 stock=99 audit=1 publications=1"
@@ -69,19 +69,19 @@ pub fn expected(name: str) -> str {
         "after failed commit" => "sql Error.ForeignKeyViolation left=0 $USABLE"
         "after cancellation" => "stopped same=true left=0 $USABLE"
         "after timeout" => "timeout left=0 $USABLE [inside: stopped noted=no][events.published=1 orders=1 publications=1]"
-        "independent listener that calls in_tx" => "failed=1 orders=1 stock=99 audit=1 publications=5 shipments=1 processed: processed: processed: pending: pending:"
+        "independent listener that calls in_tx" => "failed=1 orders=1 stock=99 audit=1 publications=5 shipments=1 COMPLETED: COMPLETED: COMPLETED: PUBLISHED: PUBLISHED:"
         "repository with a timeout" => "sql Error.Transaction orders=0 stock=100 audit=0 publications=0 | sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
         "repository that forks" => "sql Error.Transaction orders=0 stock=100 audit=0 publications=0 | sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
         "query functions that write, outside" => "insert=sql Error.Transaction update=sql Error.Transaction delete=sql Error.Transaction with=sql Error.Transaction query_as=sql Error.Transaction orders=1 stock=99 audit=1 publications=1"
         "query functions that write, with a timeout" => "insert=sql Error.Transaction update=sql Error.Transaction delete=sql Error.Transaction with=sql Error.Transaction query_as=sql Error.Transaction orders=1 stock=99 audit=1 publications=1"
         "batches that write" => "read=ok returning=sql Error.Transaction second=sql Error.Transaction commit=sql Error.Transaction orders=0 stock=100 audit=0 publications=0"
         "almost the migrations table" => "sql Error.Transaction sql Error.Transaction sql Error.Transaction sql Error.Transaction sql Error.Transaction audit=0 left=0"
-        "schema at startup" => "script=ok migrate=ok in_tx=ok ok delivered=1 processed: pending: pending:"
+        "schema at startup" => "script=ok migrate=ok in_tx=ok ok delivered=1 COMPLETED: PUBLISHED: PUBLISHED:"
         "independent listener that writes alone" => "failed=1 audit=0 [error independent listener library_tests.writes_alone failed: sql.Error.Transaction]"
-        "a block with delivery" => "value 1 shipments=1 processed: processed: processed: failure=logged later=pending"
-        "a block with delivery that fails" => "boom shipments=1 processed: processed: processed: failure=logged later=pending"
-        "a block that fails during a listener" => "boom audit=1 processed:"
-        "a block cancelled during a listener" => "boom audit=0 pending:"
+        "a block with delivery" => "value 1 shipments=1 COMPLETED: COMPLETED: COMPLETED: failure=logged later=pending"
+        "a block with delivery that fails" => "boom shipments=1 COMPLETED: COMPLETED: COMPLETED: failure=logged later=pending"
+        "a block that fails during a listener" => "boom audit=1 COMPLETED:"
+        "a block cancelled during a listener" => "boom audit=0 PUBLISHED:"
         "a block without the table" => "sql error orders=0"
         "published while stopping" => "orders=1 [error independent listener library_tests.always_fails did not run: published while the application stopped]"
         "publishing without delivery" => "ok library_tests.OutOfStock orders=1 stock=99 audit=1 publications=1 logged=2 queued=1 | shipments=1"
@@ -99,7 +99,7 @@ fn state() -> str needs { sql.Db } fails { sql.Error } {
 fn left() -> str needs { Other } { "left=${Other.count("SELECT count(*) FROM orders WHERE id = 1")}" }
 fn statuses() -> str needs { sql.Db } fails { sql.Error } {
     let out = ""
-    for p in sql"SELECT id, listener, kind, payload, status, error FROM event_publication ORDER BY id".query_as<events.Publication>()? { out.push(" ${p.status}:${p.error}") }
+    for p in sql"SELECT * FROM event_publication ORDER BY ${events.internal.oldest_first()}".query_as<events.Publication>()? { out.push(" ${p.status}:${p.last_error ?? ""}") }
     out
 }
 pub fn placing(id: i64, qty: i64, boom: bool) -> str needs { sql.Db, tx.Manager, events.Publisher } {
@@ -113,9 +113,11 @@ fn delivering(id: i64) -> str needs { Env } fails { sql.Error } {
     let done = events.internal.deliver_pending()?
     "delivered=$done shipments=${n("SELECT count(*) FROM shipments")?}${statuses()?}"
 }
+/// An undecodable event, an unknown listener, and a good row.
+const PUBLICATIONS: str = "INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date) VALUES('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', 'library_tests.ship', 'library_tests.OrderPlaced', '{}', 'PUBLISHED', 0, NOW), ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000002', 'nobody', 'library_tests.OrderPlaced', '{}', 'PUBLISHED', 0, NOW), ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000003', 'library_tests.count_shipped', 'library_tests.OrderShipped', '{\"id\":1}', 'PUBLISHED', 0, NOW)"
 /// The rows after a bad one are still delivered.
 fn bad_rows() -> str needs { Env } fails { sql.Error } {
-    sql.exec_script("INSERT INTO event_publication(listener, kind, payload, status, error) VALUES('library_tests.ship', 'library_tests.OrderPlaced', '{}', 'pending', ''), ('nobody', 'library_tests.OrderPlaced', '{}', 'pending', ''), ('library_tests.count_shipped', 'library_tests.OrderShipped', '{\"id\":1}', 'pending', '')")?
+    sql.exec_script(PUBLICATIONS.replace("NOW", if sql.Db.dialect() is .Sqlite { "0" } else { "now()" }))?
     "delivered=${events.internal.deliver_pending()?}${statuses()?}"
 }
 /// Runs although the transaction rolled back, and its failure is logged.
@@ -128,7 +130,7 @@ fn independent() -> str needs { Env } {
 fn relayed() -> str needs { Env } fails { sql.Error } {
     let r = try { shipped.in_tx()?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "sql $e" }
     let out = r
-    for p in sql"SELECT id, listener, kind, payload, status, error FROM event_publication WHERE kind = 'library_tests.Tagged' ORDER BY id".query_as<events.Publication>()? { out.push(" ${p.payload}") }
+    for p in sql"SELECT * FROM event_publication WHERE event_type = 'library_tests.Tagged'".query_as<events.Publication>()? { out.push(" ${p.serialized_event}") }
     out
 }
 /// One order rolls back while the other commits, at the same time.
@@ -308,7 +310,7 @@ fn block(boom: bool) -> str needs { Env } {
     try {
         let v = events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
             place.in_tx(1, 1, false)?
-            until("SELECT count(*) FROM event_publication WHERE status = 'processed'", 3)
+            until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 3)
             if boom { fail Boom {} }
             n("SELECT count(*) FROM orders")?
         } }?
@@ -321,7 +323,7 @@ fn after_block() -> str needs { Env } fails { sql.Error } {
     let logged = if Notes.all().contains("always_fails failed: library_tests.Boom") { "logged" } else { "silent" }
     let _ = placing(2, 1, false)
     std.tasks.sleep(std.time.millis(150)) ?? ()
-    "$done failure=$logged later=${if n("SELECT count(*) FROM event_publication WHERE status = 'pending'")? == 1 { "pending" } else { "delivered" }}"
+    "$done failure=$logged later=${if n("SELECT count(*) FROM event_publication WHERE status = 'PUBLISHED'")? == 1 { "pending" } else { "delivered" }}"
 }
 /// The listener is half way when the block ends. An error lets it finish; a cancellation from outside undoes it, and it can be tried again.
 fn sleepy(cancel: bool) -> str needs { Env } {
@@ -353,7 +355,7 @@ fn undelivered() -> str needs { Env } fails { sql.Error } {
     let line = "independent listener library_tests.always_fails did not run: library_tests.OrderPlaced was published without delivery"
     let logged = (Notes.all().len() - Notes.all().replace(line, "").len()) / line.len()
     let seen = "$out ${state()?} logged=$logged queued=${events.internal.Detached.take().len()}"
-    events.with_delivery { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'processed'", 3) }?
+    events.with_delivery { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 3) }?
     "$seen | shipments=${n("SELECT count(*) FROM shipments")?}"
 }
 

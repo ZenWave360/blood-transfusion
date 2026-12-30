@@ -1,0 +1,2 @@
+# The scripts and the refused cases do not work with CRLF.
+* text=auto eol=lf

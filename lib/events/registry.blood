@@ -1,0 +1,37 @@
+/// The stored publications: one row per event and `AfterCommit` listener, and every change of its status.
+namespace events.internal
+
+@derive(sql.Row)
+pub struct Inserted { pub id: str, pub event_id: str }
+
+// The two databases store identifiers and times differently, and only the database's clock counts:
+// the application instances may disagree about the time.
+
+priv fn on_sqlite() -> bool needs { sql.Db } { sql.Db.dialect() is .Sqlite }
+priv fn new_id() -> sql.Query needs { sql.Db } {
+    if !on_sqlite() { return sql.frag("gen_random_uuid()") }
+    sql.frag("lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + abs(random() % 4), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))")
+}
+/// PostgreSQL's `now()` would be the start of the transaction.
+priv fn now() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("CAST(round(unixepoch('subsec') * 1000) AS INTEGER)") } else { sql.frag("clock_timestamp()") } }
+/// Rows of the same instant keep their order on SQLite, whose clock counts milliseconds.
+pub fn oldest_first() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("publication_date, rowid") } else { sql.frag("publication_date, id") } }
+
+/// Stores a publication. The first one of an event gives the event its id, and the others receive it.
+priv fn register(event_id: str, listener: str, e: Envelope) -> Inserted needs { sql.Db } fails { sql.Error } {
+    let event = if event_id == "" { new_id() } else { sql"$event_id" }
+    sql"INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date) VALUES(${new_id()}, $event, $listener, ${e.kind}, ${e.payload}, 'PUBLISHED', 0, ${now()}) RETURNING id, event_id".returning_one<Inserted>()?
+}
+priv fn published() -> Vec<events.Publication> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, last_error FROM event_publication WHERE status = 'PUBLISHED' ORDER BY ${oldest_first()}".query_as<events.Publication>()?
+}
+priv fn complete(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE event_publication SET status = 'COMPLETED', completion_date = ${now()} WHERE id = $id AND status = 'PUBLISHED'".exec()?
+}
+@derive(tx.Transactional)
+fn record_failure(id: str, error: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = $error WHERE id = $id AND status = 'PUBLISHED'".exec()?
+}
+
+/// Fails if the publications cannot be read.
+pub fn check_log() needs { sql.Db } fails { sql.Error } { let _ = sql.scalar<i64>("SELECT count(*) FROM event_publication WHERE status = 'none'", [])? }
