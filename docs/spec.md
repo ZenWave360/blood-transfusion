@@ -156,7 +156,7 @@ One row per event and `AfterCommit` listener, written in the publishing transact
 - **Clock.** Every time comes from the database, so instances with different clocks agree.
 - **Claim.** A separate transaction counts the attempt, sets the lease and a token, and commits before the listener runs.
 - **Completion.** By default the listener's transaction marks the row `COMPLETED` only if its token still matches. Otherwise it rolls back with `events.LostClaim`.
-- **Failure.** The next attempt waits 10 s, then twice as long each time. The last failure sets `ABANDONED` at once, and logs it as an error.
+- **Failure.** The next attempt waits 10 s, then twice as long each time. The last failure sets `ABANDONED` at once, and logs it as an error. A row with no attempts left is never scheduled or claimed again, also after `max_attempts` is lowered.
 - **Retry by hand.** `events.retry_abandoned` sets the attempts back to 0, so the listener has all of them again and `events.Delivery.attempt()` restarts at 1. The row and its `event_id` are the same. `last_error` stays until the next failure. The worker is told at the commit.
 - **Trap.** A trap, such as an index out of range, ends the process and cannot be caught. The lease expires, which counts as a failed attempt. The row becomes `FAILED`, and after a configured maximum of attempts it becomes `ABANDONED`. One bad event cannot crash the application forever.
 - **Unknown listener or event type.** An instance claims a row only if it has its listener and that listener takes its event type. The claim itself checks it, also for a retry by hand. Other rows stay untouched and use no attempts. Each pair of listener and type is logged once, at the start or within `recover_every`.
@@ -238,6 +238,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 - [x] If the process stops after the commit and before the dispatch, the event is delivered after a restart.
 - [x] A `PUBLISHED` row is delivered after closing and reopening the application.
 - [x] A listener that always traps ends as `ABANDONED` after the maximum.
+- [x] No row is attempted more than `max_attempts` times, however many are due at once.
 - [x] An abandoned row can be listed and retried, with a new set of attempts and the same `event_id`.
 - [x] An error of the `with_delivery` block stops the worker cleanly and reaches the caller unchanged.
 - [x] An application that publishes without `with_delivery` or the opt-out does not compile.

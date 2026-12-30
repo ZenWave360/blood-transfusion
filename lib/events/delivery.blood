@@ -178,7 +178,7 @@ priv fn log_abandoned(a: Abandoned) needs { std.Log } {
 /// Delivers the waiting publications of this moment and returns how many there were. For tests.
 pub fn deliver_pending() -> u64 needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let mine = known()
-    let ids = waiting(mine, 1000)?
+    let ids = waiting(mine, .{}, 1000)?
     for id in ids { let _ = deliver(id, mine, .{}, { => false })? }
     ids.len()
 }
@@ -236,7 +236,7 @@ pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancel
                 todo = ids
                 if search {
                     // Before the recovery, which would take old rows for stale ones.
-                    let found = waiting(mine, BATCH)?
+                    let found = waiting(mine, options, BATCH)?
                     for id in found { todo.push(id.clone()) }
                     search = found.len() == BATCH.to_u64()
                 } else if std.sys.Clock.now() >= look_at {

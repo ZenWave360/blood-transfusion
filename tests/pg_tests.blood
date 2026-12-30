@@ -226,3 +226,5 @@ test "pg: a nested rollback that fails" { provide { std.sys.Host, std.tasks.Pool
 test "pg: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught conflict", "transfusion_test_a_caught_conflict", "")? == expected("a caught conflict") } }
 @tag("postgres")
 test "pg: publications of other applications" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publications of other applications", "transfusion_test_publications_of_other_applications", "")? == expected("publications of other applications") } }
+@tag("postgres")
+test "pg: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("no attempts left", "transfusion_test_no_attempts_left", "")? == expected("no attempts left") } }

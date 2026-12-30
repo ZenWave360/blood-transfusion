@@ -62,6 +62,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "a nested rollback that fails" => not_undone()?
         "a caught conflict" => conflicts()?
         "publications of other applications" => not_ours()?
+        "no attempts left" => used_up()?
         _ => "no such scenario"
     }
 }
@@ -123,6 +124,7 @@ pub fn expected(name: str) -> str {
         "a nested rollback that fails" => "caught=boom write=sql Error.Transaction read=sql Error.Transaction publish=sql Error.Transaction nested=sql Error.Transaction note=no commit=sql Error.Transaction orders=0 audit=0 notes= left=0 $USABLE"
         "a caught conflict" => "boom orders=0 stock=100 audit=0 publications=0"
         "publications of other applications" => "ABANDONED/3 FAILED/1 PROCESSING/1 PUBLISHED/0 RESUBMITTED/0 delivered=1 shipments=0 failed=0 nobody=1 ship=1"
+        "no attempts left" => "abandoned=100 scheduled=0 | abandoned=1 scheduled=0 | lowered: claimed=no waiting=0 | abandoned=102 max=3"
         _ => "?"
     }
 }
@@ -757,3 +759,31 @@ fn not_ours() -> str needs { Env } fails { sql.Error } {
     "${out}delivered=${n("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")?} shipments=${n("SELECT count(*) FROM shipments")?} failed=${n("SELECT count(*) FROM event_publication WHERE last_error IS NOT NULL")?} nobody=${times(log, "for nobody of old.Order, but this application does not have that listener")} ship=${times(log, "for library_tests.ship of old.Order, but that listener takes another event type")}"
 }
 fn times(text: str, what: str) -> u64 { (text.len() - text.replace(what, "").len()) / what.len() }
+
+// The maximum of attempts.
+
+fn tag_rows(from: u64, to: u64, status: str, attempts: i64) needs { sql.Db } fails { sql.Error } {
+    let (at, values) = (if sql.Db.dialect() is .Sqlite { "0" } else { "now() - interval '1 hour'" }, "")
+    for i in from..to {
+        let id = "00000000-0000-4000-8000-${1000000 + i}00000"
+        values.push("${if i > from { "," } else { "" }}('$id', '$id', 'library_tests.on_tag', 'library_tests.Tagged', '{\"tag\":\"x\"}', '$status', $attempts, $at, $at, $at)")
+    }
+    sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, next_attempt_at, last_resubmission_date) VALUES $values")?
+}
+/// More rows without attempts than one search brings. Then one that was already scheduled when the maximum was lowered.
+fn used_up() -> str needs { Env } fails { sql.Error } {
+    let options: events.DeliveryOptions = .{ max_attempts: 3, recover_every: std.time.millis(100), stale_after: std.time.millis(100) }
+    tag_rows(0, 101, "FAILED", 3)?
+    let out = ""
+    for _ in 0..2 {
+        let r = events.internal.recover.in_tx(events.internal.known(), options, 100)?
+        out.push("abandoned=${r.abandoned.len()} scheduled=${r.ids.len()} | ")
+    }
+    tag_rows(101, 102, "RESUBMITTED", 3)?
+    let id = sql.scalar<str>("SELECT ${if sql.Db.dialect() is .Sqlite { "id" } else { "id::text" }} FROM event_publication WHERE status = 'RESUBMITTED'", [])?
+    let claimed = events.internal.claim.in_tx(id, events.internal.known(), options)? is .Some(_)
+    out.push("lowered: claimed=${if claimed { "yes" } else { "no" }} waiting=${events.internal.waiting(events.internal.known(), options, 100)?.len()} | ")
+    let given_up = "SELECT count(*) FROM event_publication WHERE status = 'ABANDONED'"
+    events.with_delivery(options) { _worker => until(given_up, 102) }?
+    "${out}abandoned=${n(given_up)?} max=${n("SELECT max(completion_attempts) FROM event_publication")?}"
+}

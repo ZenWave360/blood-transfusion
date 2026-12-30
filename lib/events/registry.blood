@@ -40,12 +40,15 @@ priv fn ours(known: [Subscription]) -> sql.Query {
 }
 priv fn pair(s: Subscription) -> sql.Query { sql"(subscriber_id, event_type) = ${sql.list([s.listener.clone(), s.kind.clone()])}" }
 
-/// Takes a publication, or nothing when it is not ours, or another attempt has it or already ended it. The attempt is counted
+/// A listener has at least one attempt.
+priv fn most(options: events.DeliveryOptions) -> i64 { std.num.max<i64>(options.max_attempts.to_i64(), 1) }
+
+/// Takes a publication, or nothing when it is not ours, has no attempts left, or another attempt has it or already ended it. The attempt is counted
 /// and committed before the listener runs, so a listener that kills the process still uses up an attempt.
 @derive(tx.Transactional)
 pub fn claim(id: str, known: Vec<Subscription>, options: events.DeliveryOptions) -> Option<Claim> needs { sql.Db } fails { sql.Error } {
     // Many ids can come at once. The text is always the same in one application, so it is prepared once.
-    sql"UPDATE event_publication SET status = 'PROCESSING', completion_attempts = completion_attempts + 1, processing_started_at = ${now()}, lease_until = ${from_now(options.lease)}, attempt_token = ${new_id()} WHERE id = $id AND status IN ('PUBLISHED', 'RESUBMITTED') AND ${ours(known)} RETURNING id, event_id, subscriber_id, event_type, serialized_event, completion_attempts, attempt_token".with_prepare(.Always).returning_opt<Claim>()?
+    sql"UPDATE event_publication SET status = 'PROCESSING', completion_attempts = completion_attempts + 1, processing_started_at = ${now()}, lease_until = ${from_now(options.lease)}, attempt_token = ${new_id()} WHERE id = $id AND status IN ('PUBLISHED', 'RESUBMITTED') AND completion_attempts < ${most(options)} AND ${ours(known)} RETURNING id, event_id, subscriber_id, event_type, serialized_event, completion_attempts, attempt_token".with_prepare(.Always).returning_opt<Claim>()?
 }
 /// False when the claim was lost: the lease ran out and the publication went on without this attempt.
 pub fn complete(c: Claim) -> bool needs { sql.Db } fails { sql.Error } {
@@ -67,7 +70,7 @@ pub fn reopen(id: str) -> bool needs { sql.Db } fails { sql.Error } {
 }
 /// How long to wait after that many attempts, or nothing when there are no more.
 pub fn retry_after(attempts: i64, options: events.DeliveryOptions) -> Option<std.time.Duration> {
-    if attempts >= options.max_attempts.to_i64() { return .None }
+    if attempts >= most(options) { return .None }
     let wait = std.num.min<i64>(options.first_retry.ns, options.max_retry.ns)
     for _ in 1..attempts {
         if wait >= options.max_retry.ns / 2 { return .Some(options.max_retry) }
@@ -96,11 +99,12 @@ pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit:
     }
     let stale = found(sql"SELECT id AS found FROM event_publication WHERE ((status = 'PUBLISHED' AND publication_date <= ${ago(options.stale_after)}) OR (status = 'RESUBMITTED' AND last_resubmission_date <= ${ago(options.stale_after)})) AND $ours ORDER BY publication_date LIMIT $limit ${skip_locked()}")?
     if stale.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'FAILED', last_failure_date = ${now()}, last_error = 'events.Stale', next_attempt_at = ${now()} WHERE id IN ${sql.list(stale)}".exec()? }
-    let spent = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND completion_attempts >= ${options.max_attempts.to_i64()} AND $ours LIMIT $limit ${skip_locked()}")?
+    let spent = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND completion_attempts >= ${most(options)} AND $ours LIMIT $limit ${skip_locked()}")?
     let abandoned: Vec<Abandoned> = if spent.len() == 0 { [] } else {
         sql"UPDATE event_publication SET status = 'ABANDONED', next_attempt_at = NULL WHERE id IN ${sql.list(spent)} RETURNING id, subscriber_id, completion_attempts, last_error".returning_all<Abandoned>()?
     }
-    let ids = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND next_attempt_at <= ${now()} AND $ours ORDER BY next_attempt_at LIMIT $limit ${skip_locked()}")?
+    // There can be more without attempts than those of one search: the rest is not scheduled either.
+    let ids = found(sql"SELECT id AS found FROM event_publication WHERE status = 'FAILED' AND next_attempt_at <= ${now()} AND completion_attempts < ${most(options)} AND $ours ORDER BY next_attempt_at LIMIT $limit ${skip_locked()}")?
     if ids.len() > 0 { let _ = sql"UPDATE event_publication SET status = 'RESUBMITTED', last_resubmission_date = ${now()}, next_attempt_at = NULL WHERE id IN ${sql.list(ids)}".exec()? }
     Recovered { ids, abandoned }
 }
@@ -128,9 +132,9 @@ priv fn found(q: sql.Query) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     out
 }
 /// The oldest publications that nobody has attempted since they were stored or scheduled again.
-pub fn waiting(known: [Subscription], limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+pub fn waiting(known: [Subscription], options: events.DeliveryOptions, limit: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
     if known.len() == 0 { return [] }
-    found(sql"SELECT id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'RESUBMITTED') AND ${ours(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
+    found(sql"SELECT id AS found FROM event_publication WHERE status IN ('PUBLISHED', 'RESUBMITTED') AND completion_attempts < ${most(options)} AND ${ours(known)} ORDER BY ${oldest_first()} LIMIT $limit")?
 }
 /// A listener and an event type of unfinished publications.
 @derive(sql.Row, Eq)
