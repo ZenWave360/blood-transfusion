@@ -79,9 +79,9 @@ pub trait AfterCommit {}
 pub trait Independent {}
 
 /// Everything else the library needs between the database and the modules. The modules go after it.
-pub bundle Live = { tx.CommitSignal.None, internal.Detached.Memory, internal.Listeners.None, internal.Independents.None, internal.Transactional }
+pub bundle Live = { tx.CommitSignal.None, internal.Inbox.Memory, internal.Committed, internal.Detached.Memory, internal.Listeners.None, internal.Independents.None, internal.Transactional }
 /// What a function that calls `with_delivery` needs.
-pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Bus, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.tasks.Tasks }
+pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Inbox, internal.Bus, internal.Listeners, internal.Independents, internal.Detached, std.Log, std.tasks.Tasks }
 
 /// How `with_delivery` works. The defaults are meant to be safe, not fast.
 pub struct DeliveryOptions {
@@ -101,7 +101,7 @@ pub fn with_delivery<T>(options: DeliveryOptions = .{}, body: |Worker| -> T from
     scope {
         let cancelled = std.tasks.scope_token()
         let worker = fork { internal.work(options, stop, cancelled) }
-        defer { stop.store(true, .Release); std.tasks.Task.join_ok(move worker) }
+        defer { stop.store(true, .Release); internal.Inbox.ring(); std.tasks.Task.join_ok(move worker) }
         body(Worker { id: 0 })?
     }
 }

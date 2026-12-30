@@ -10,7 +10,7 @@ fn on_pg(name: str, db: str, body: str) -> str needs { Net } fails { sql.Error }
         sql.exec_script("DROP DATABASE IF EXISTS $db WITH (FORCE)")?
         sql.exec_script("CREATE DATABASE $db")?
     }
-    provide { sql.pg.Open(tx.pg.config(server(db))?), Notes.Memory, LogToNotes, Other.Sql, Signal, events.internal.Detached.Memory } {
+    provide { sql.pg.Open(tx.pg.config(server(db))?), Notes.Memory, LogToNotes, Other.Sql, Signal, events.internal.Inbox.Memory, events.internal.Committed, events.internal.Detached.Memory } {
         sql.exec_script(TABLES)?
         sql.exec_script(events.SCHEMA_PG)?
         sql.exec_script(body)?
@@ -198,3 +198,7 @@ test "pg: one claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on
 test "pg: lost claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost claim", "transfusion_test_lost_claim", "")? == expected("lost claim") } }
 @tag("postgres")
 test "pg: unknown listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("unknown listener", "transfusion_test_unknown_listener", "")? == expected("unknown listener") } }
+@tag("postgres")
+test "pg: no polling" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("no polling", "transfusion_test_no_polling", "")? == expected("no polling") } }
+@tag("postgres")
+test "pg: full inbox" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("full inbox", "transfusion_test_full_inbox", "")? == expected("full inbox") } }

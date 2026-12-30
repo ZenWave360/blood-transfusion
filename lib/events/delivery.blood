@@ -6,6 +6,45 @@ pub const PUBLISHED: str = "events.published"
 /// Events published by a listener, until the publisher that called it takes them.
 priv const DEFERRED: str = "events.deferred"
 
+/// How many ids wait in memory. The rest is found in the table.
+priv const INBOX_LIMIT: u64 = 1000
+
+/// The ids of committed publications, on their way to the worker, and the bell that wakes it.
+pub shareable service Inbox {
+    /// Never waits and never fails, because the transaction is already committed.
+    fn add(ids: [str])
+    /// Empties it. True when some ids did not fit.
+    fn take() -> (Vec<str>, bool)
+    fn ring()
+    /// Until the bell rings, the time passes, or the caller is cancelled. A bell that rang before counts.
+    fn wait(most: std.time.Duration)
+}
+pub layer Inbox.Memory: Inbox {
+    let bell: std.sync.Channel<bool> = std.sync.Channel.new<bool>(1)
+    defer drop_bell(move bell)
+    let waiting: std.sync.Mutex<Waiting> = empty_inbox()
+    fn add(ids: [str]) {
+        waiting.with(|mut w: Waiting| -> () { for id in ids { if w.ids.len() < INBOX_LIMIT { w.ids.push(id.clone()) } else { w.missed = true } } })
+        let _ = bell.try_send(true)
+    }
+    fn take() -> (Vec<str>, bool) { waiting.with(|mut w: Waiting| -> (Vec<str>, bool) { let all = (w.ids.clone(), w.missed); w.ids.clear(); w.missed = false; all }) }
+    fn ring() { let _ = bell.try_send(true) }
+    fn wait(most: std.time.Duration) { let _ = bell.recv_timeout(std.num.max<i64>(most.ns, 0).to_u64()) }
+}
+priv struct Waiting { ids: Vec<str>, missed: bool }
+priv fn empty_inbox() -> std.sync.Mutex<Waiting> { std.sync.Mutex.new<Waiting>(Waiting { ids: [], missed: false }) }
+priv fn drop_bell(move bell: std.sync.Channel<bool>) { std.sync.Channel.release(move bell) }
+
+/// Tells the worker about each commit, and passes the signal on, so an application can have its own.
+pub layer Committed: tx.CommitSignal needs { Inbox, tx.CommitSignal } {
+    fn committed(notes: Vec<tx.Note>) {
+        let ids: Vec<str> = []
+        for note in notes { if note.topic == PUBLISHED { ids.push(note.data.clone()) } }
+        if ids.len() > 0 { Inbox.add(ids) }
+        tx.CommitSignal.committed(notes)
+    }
+}
+
 /// Every published event, whatever the transaction does, until `deliver_detached` takes it. Provide it outside the transaction.
 pub shareable service Detached {
     fn push(e: Envelope)
@@ -13,9 +52,9 @@ pub shareable service Detached {
     /// Only what the calling task pushed.
     fn take_mine() -> Vec<Envelope>
 }
-pub layer Detached.Memory: Detached {
+pub layer Detached.Memory: Detached needs { Inbox } {
     let queue: std.sync.Shared<std.sync.Mutex<Vec<(u64, Envelope)>>> = std.sync.Shared.new_mutex<Vec<(u64, Envelope)>>([])
-    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push((std.tasks.job_id(), e.clone())) }) }
+    fn push(e: Envelope) { std.sync.Shared.with_mutex(queue, { mut q => q.push((std.tasks.job_id(), e.clone())) }); Inbox.ring() }
     fn take() -> Vec<Envelope> { std.sync.Shared.with_mutex(queue, { mut q => let all: Vec<Envelope> = []; for item in q { all.push(item.1.clone()) }; q.clear(); all }) }
     fn take_mine() -> Vec<Envelope> {
         let me = std.tasks.job_id()
@@ -131,25 +170,47 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
     bad
 }
 
+/// How many rows one search brings.
+priv const BATCH: i64 = 100
+priv const AFTER_AN_ERROR: std.time.Duration = std.time.seconds(1)
+
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
 pub fn work(options: events.DeliveryOptions, stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {
     let mine = known()
     let reported: Vec<str> = []
     let last = ""
-    while !stop.load(.Acquire) {
+    let todo: Vec<str> = []
+    let at: u64 = 0
+    // The table is only searched at the start, after a full inbox and after a database error. Otherwise each commit brings its ids.
+    let search = true
+    while !stop.load(.Acquire) && !cancelled.is_cancelled() {
         let _ = deliver_detached()
+        let idle = false
         let problem = try {
-            for id in waiting(mine, 100)? {
-                if stop.load(.Acquire) || cancelled.is_cancelled() { break }
-                deliver(id, options, { => cancelled.is_cancelled() })?
+            if at < todo.len() {
+                at += 1
+                deliver(todo[at - 1], options, { => cancelled.is_cancelled() })?
+            } else {
+                let (ids, missed) = Inbox.take()
+                if missed { search = true }
+                at = 0
+                todo = ids
+                if todo.len() == 0 && search {
+                    report_unknown(mine, mut reported)?
+                    todo = waiting(mine, BATCH)?
+                    search = todo.len() == BATCH.to_u64()
+                }
+                idle = todo.len() == 0
             }
-            report_unknown(mine, mut reported)?
             ""
         } catch { e => "sql.$e" }
-        // Once, not every time round.
-        if problem != "" && problem != last && !cancelled.is_cancelled() { std.Log.error("events are not being delivered: $problem") }
-        last = problem
-        std.tasks.sleep(std.time.millis(20)) ?? break
+        if problem != "" {
+            // Once, not every time round.
+            if problem != last && !cancelled.is_cancelled() { std.Log.error("events are not being delivered: $problem") }
+            search = true
+            Inbox.wait(AFTER_AN_ERROR)
+        } else if idle { Inbox.wait(std.time.seconds(3600)) }
+        if problem != "" || idle { last = problem }
     }
     // Their queue is in memory: what stays in it is lost, so it must not be silent.
     let _ = deliver_detached()

@@ -1,7 +1,7 @@
 /// Each scenario returns what it saw. `expected` holds the answer, the same for both databases.
 namespace library_tests
 
-pub bundle Env = { sql.Db, tx.Manager, events.internal.Listeners, events.internal.Independents, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
+pub bundle Env = { sql.Db, tx.Manager, events.internal.Inbox, events.internal.Listeners, events.internal.Independents, events.internal.Bus, events.Publisher, events.internal.Detached, Audit, Gate, Notes, Other, std.Log, std.tasks.Tasks }
 
 pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
     match name {
@@ -48,6 +48,8 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "one claim" => one_claim()?
         "lost claim" => lost_claim()?
         "unknown listener" => strangers()?
+        "no polling" => no_polling()?
+        "full inbox" => full_inbox()?
         _ => "no such scenario"
     }
 }
@@ -95,6 +97,8 @@ pub fn expected(name: str) -> str {
         "one claim" => "processing=1 won=1 again=no COMPLETED: attempts=1 again=no"
         "lost claim" => "late=events.LostClaim shipments=0 failure=false new=ok shipments=1 COMPLETED:"
         "unknown listener" => "FAILED:events.UndecodablePayload PUBLISHED: COMPLETED: reported=1 attempts=0"
+        "no polling" => "signalled=COMPLETED: by_hand=PUBLISHED: restarted=2"
+        "full inbox" => "fits=1000 missed=true delivered=2"
         _ => "?"
     }
 }
@@ -454,4 +458,47 @@ fn strangers() -> str needs { Env } fails { sql.Error } {
     let line = "there are publications for nobody"
     let reported = (Notes.all().len() - Notes.all().replace(line, "").len()) / line.len()
     "${statuses()?.trim()} reported=$reported attempts=${n("SELECT completion_attempts FROM event_publication WHERE subscriber_id = 'nobody'")?}"
+}
+
+// Waking the worker.
+
+/// A row that arrives without the signal stays there until the worker looks at the table, here at the next start.
+fn no_polling() -> str needs { Env } fails { sql.Error } {
+    let seen = events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
+        // The search at the start is over.
+        std.tasks.sleep(std.time.millis(400)) ?? ()
+        shipped_quietly()?
+        std.tasks.sleep(std.time.millis(300)) ?? ()
+        let by_hand = statuses()?
+        try { tagged.in_tx("x")? } catch { _ => () }
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
+        "signalled=${status("library_tests.on_tag")?} by_hand=${by_hand.trim()}"
+    } }?
+    events.with_delivery { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 2) }?
+    "$seen restarted=${n("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")?}"
+}
+fn status(listener: str) -> str needs { sql.Db } fails { sql.Error } {
+    let p = sql"SELECT * FROM event_publication WHERE subscriber_id = $listener".query_as<events.Publication>()?[0].clone()
+    "${p.status}:${p.last_error ?? ""}"
+}
+/// Committed by another process, as far as this one knows.
+fn shipped_quietly() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date) VALUES('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000003', 'library_tests.count_shipped', 'library_tests.OrderShipped', '{\"id\":1}', 'PUBLISHED', 0, ${if sql.Db.dialect() is .Sqlite { "0" } else { "now()" }})")?
+}
+
+/// The commit neither waits nor fails, and the worker finds the row that did not fit in the table.
+fn full_inbox() -> str needs { Env } fails { sql.Error } {
+    let ids: Vec<str> = []
+    for _ in 0..1000 { ids.push("00000000-0000-4000-8000-000000000009") }
+    events.internal.Inbox.add(ids)
+    try { tagged.in_tx("x")? } catch { _ => () }
+    let (fits, missed) = events.internal.Inbox.take()
+    events.with_delivery { _worker =>
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
+        shipped_quietly()?
+        for _ in 0..500 { ids.push(ids[0].clone()) }
+        events.internal.Inbox.add(ids)
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 2)
+    }?
+    "fits=${fits.len()} missed=$missed delivered=${n("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")?}"
 }
