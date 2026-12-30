@@ -132,7 +132,7 @@ pub fn deliver_detached() -> u64 needs { Independents, Detached, std.Log } {
 pub fn check_log() needs { sql.Db } fails { sql.Error } { let _ = sql.scalar<i64>("SELECT count(*) FROM event_publication WHERE id = 0", [])? }
 
 /// The worker of `events.with_delivery`. `stop` is not a cancellation: that would interrupt the listener it is running.
-pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.Delivery } {
+pub fn work(stop: std.sync.Atomic<bool>, cancelled: std.tasks.CancelToken) needs { events.DeliveryNeeds } {
     let last = ""
     while !stop.load(.Acquire) {
         let _ = deliver_detached()

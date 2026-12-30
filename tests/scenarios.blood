@@ -306,7 +306,7 @@ fn until(q: str, want: i64) needs { sql.Db, std.tasks.Tasks } {
 /// The error of the block, and its value, must arrive as they are.
 fn block(boom: bool) -> str needs { Env } {
     try {
-        let v = events.with_delivery { worker => provide { events.Publisher.Delivered(worker) } {
+        let v = events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
             place.in_tx(1, 1, false)?
             until("SELECT count(*) FROM event_publication WHERE status = 'processed'", 3)
             if boom { fail Boom {} }
@@ -328,7 +328,7 @@ fn sleepy(cancel: bool) -> str needs { Env } {
     scope {
         let outer = std.tasks.scope_token()
         try {
-            events.with_delivery { worker => provide { events.Publisher.Delivered(worker) } {
+            events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
                 slow.in_tx()?
                 for _ in 0..200 { if Notes.all().contains("[nap]") { break }; std.tasks.sleep(std.time.millis(5)) ?? break }
                 if cancel { outer.cancel() }

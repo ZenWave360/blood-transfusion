@@ -21,8 +21,8 @@ fn demo(id: i64, qty: i64) needs { sql.Db, tx.Manager, events.Publisher, std.sys
     std.sys.Stdio.eprintln("order $id: $out")
 }
 /// The application itself. While it runs, a worker delivers the events.
-fn serve() needs { events.Delivery, std.sys.Stdio } fails { sql.Error } {
-    events.with_delivery { worker => provide { events.Publisher.Delivered(worker) } {
+fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error } {
+    events.with_delivery { worker => provide { events.Publisher.WithDelivery(worker) } {
         demo(1, 4)
         demo(13, 4)
         demo(3, 50)
