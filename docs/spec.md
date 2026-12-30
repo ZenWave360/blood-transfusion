@@ -195,7 +195,7 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 
 - Success commits. Any typed error that leaves the function rolls back and reaches the caller unchanged.
 - A nested transaction is a savepoint. If its error propagates, everything rolls back. If the caller catches it, only the nested work is undone.
-- If the nested work cannot be undone, because its rollback fails, the whole transaction is invalid. Every later call in it fails with `sql.Error.Transaction`: reads, writes, publishing and the commit. Everything rolls back, and no after-commit signal is sent.
+- If the nested work cannot be undone, because its rollback fails, at any level, the whole transaction is invalid. Every later call in it fails with `sql.Error.Transaction`: reads, writes, publishing and the commit. Everything rolls back, and no after-commit signal is sent.
 - Nothing is durable until the outermost commit.
 - **A connection lost during `COMMIT` leaves the result unknown.** On PostgreSQL, `in_tx` then fails with `sql.Error.Connection`, but the transaction may be committed. In that case its events are delivered after a restart, or when they become stale. Repeating the operation can duplicate it, with its events. Make it safe to repeat, for example with a unique key chosen by the caller, or check first.
 - `tx` offers a generic after-commit signal. It fires once after the outermost commit, never after a rollback, and never before the commit is visible to another connection.

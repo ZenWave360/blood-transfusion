@@ -140,3 +140,4 @@ test "sqlite: a publication without a mandatory value" { provide { std.sys.Host,
 test "sqlite: what the library asks" {
     provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, tx.sqlite.Join, Notes.Memory, LogToNotes, Watched, events.Live, on_tag.Listener } { assert watched()? == "completed=1 searches=1 looks=some without_index=0" }
 }
+test "sqlite: a nested rollback that fails, two levels down" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a nested rollback that fails, two levels down")? == expected("a nested rollback that fails, two levels down") } }

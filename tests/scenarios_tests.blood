@@ -70,6 +70,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "old rows while retries never end" => streaming("old")?
         "a retry while new events never end" => streaming("new")?
         "a publication without a mandatory value" => mandatory()?
+        "a nested rollback that fails, two levels down" => "${deeper("undone")?} | ${deeper("kept")?} | ${deeper("cancelled")?}"
         _ => "no such scenario"
     }
 }
@@ -139,6 +140,7 @@ pub fn expected(name: str) -> str {
         "old rows while retries never end" => "new=yes retried=yes"
         "a retry while new events never end" => "new=yes retried=yes"
         "a publication without a mandatory value" => "complete=stored id=refused event_id=refused subscriber_id=refused event_type=refused serialized_event=refused status=refused completion_attempts=refused publication_date=refused publications=1"
+        "a nested rollback that fails, two levels down" => "undone: write=Error.Transaction commit=Error.Transaction left=0 next=1 | kept: write=Error.Transaction commit=Error.Transaction left=0 next=1 | cancelled: write=Error.Transaction commit=Error.Transaction left=0 next=1"
         _ => "?"
     }
 }
@@ -976,4 +978,39 @@ pub fn watched() -> str needs { events.DeliveryNeeds, Notes } fails { sql.Error,
     let log = Notes.all()
     let looks = times(log, "[look]")
     "completed=${n(DONE)?} searches=${times(log, "[search]")} looks=${if looks >= 2 && looks < 12 { "some" } else { "$looks" }} without_index=${if sql.Db.dialect() is .Sqlite { times(log, "[no index]") } else { 0 }}"
+}
+
+// The same, two levels down.
+
+pub service Canceller { fn cancel(token: std.tasks.CancelToken) }
+pub layer Canceller.Live: Canceller needs { std.tasks.Tasks } { fn cancel(token: std.tasks.CancelToken) { token.cancel() } }
+/// Destroys its own savepoint. Its error then needs a rollback that fails, and its success a release that fails.
+@derive(tx.Transactional)
+fn lowest(root: u64, how: str, token: std.tasks.CancelToken) needs { Canceller, sql.Db } fails { sql.Error, Boom } {
+    let _ = sql"INSERT INTO audit(id) VALUES(3)".exec()?
+    sql.Db.run_savepoint(root, .Release, 1000002)?
+    if how == "undone" { fail Boom {} }
+    if how == "cancelled" { Canceller.cancel(token) }
+}
+@derive(tx.Transactional)
+fn middle(root: u64, how: str, token: std.tasks.CancelToken) needs { Canceller, sql.Db, tx.Manager } fails { sql.Error } {
+    let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?
+    try { lowest.in_tx(root, how, token)? } catch { _ => () }
+    let _ = writes_on()
+}
+fn writes_on() -> str needs { sql.Db } { try { let _ = sql"INSERT INTO audit(id) VALUES(4)".exec()?; "wrote" } catch { e => "$e" } }
+/// Every level catches the error and goes on. Nothing may stay, and the next transaction must work.
+fn deeper(how: str) -> str needs { Env } fails { sql.Error } {
+    let root = sql.Db.begin(.Immediate)?
+    let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()?
+    provide { Canceller.Live } { scope { try { middle.in_tx(root, how, std.tasks.scope_token())? } catch { _ => () } } }
+    let write = writes_on()
+    let commit = try { sql.Db.commit(root)?; "ok" } catch { e => { let _ = (try sql.Db.rollback(root)).ok(); "$e" } }
+    let left = n("SELECT count(*) FROM audit")?
+    let next = sql.Db.begin(.Immediate)?
+    let _ = sql"INSERT INTO audit(id) VALUES(5)".exec()?
+    sql.Db.commit(next)?
+    let after = n("SELECT count(*) FROM audit")?
+    sql.exec_script("DELETE FROM audit")?
+    "$how: write=$write commit=$commit left=$left next=$after"
 }
