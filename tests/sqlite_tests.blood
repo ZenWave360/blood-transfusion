@@ -38,7 +38,7 @@ test "sqlite: a repository below the joining layer fails and writes nothing" {
         provide { sql.sqlite.Open(path, busy_ms: 300), Audit.Sql, tx.CommitSignal.None, events.internal.Inbox.Memory, events.internal.Detached.Memory } {
             sql.exec_script(TABLES)?
             sql.exec_script(events.SCHEMA_SQLITE)?
-            provide { tx.sqlite.Join, Notes.Memory, Nap.Sleep, Listening, events.internal.Transactional, Publishing } {
+            provide { tx.sqlite.Join, std.Log.Null, Notes.Memory, Nap.Sleep, Listening, events.internal.Transactional, Publishing } {
                 assert "${placing(1, 4, false)} ${state()?}" == "sql.Error.Busy orders=0 stock=100 audit=0 publications=0"
             }
         }
@@ -132,3 +132,4 @@ fn starts(by_script: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Ran
 }
 test "sqlite: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts(false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 test "sqlite: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts(true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
+test "sqlite: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("an event without listeners")? == expected("an event without listeners") } }

@@ -65,11 +65,10 @@ pub layer Detached.Memory: Detached needs { Inbox } {
 /// Does the work of publishing. Separate from `events.Publisher`, which only a process that decided about delivery has.
 /// It asks `Listeners` who they are, and the caller says who the `upper` ones are.
 pub service Bus { fn publish_envelope(e: Envelope, upper: Vec<Subscription>) fails { events.ListenerFailed, sql.Error } }
-/// Every `AfterCommitWithoutTx` listener. Only code above the whole chain sees all of them.
-pub fn upper_after_commit() -> Vec<Subscription> needs { UpperListeners } {
+/// Every `AfterCommitWithoutTx` and `Independent` listener. Only code above the whole chain sees all of them.
+pub fn upper_listeners() -> Vec<Subscription> needs { UpperListeners } {
     let subs: Vec<Subscription> = []
     UpperListeners.subscriptions(EVERY_KIND, mut subs)
-    subs.retain({ s => s.phase is .AfterCommitWithoutTx })
     subs
 }
 /// The publisher of an upper listener: it runs in the worker, so delivery is on.
@@ -97,7 +96,9 @@ priv fn invoke(listener: str, e: Envelope) -> Vec<Envelope> needs { Listeners, t
 }
 
 /// Runs in-transaction listeners now and records after-commit ones. Everything joins the open transaction.
-pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
+/// An event that no listener of any kind receives is logged, once for each type.
+pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager, std.Log } {
+    let unheard: std.sync.Mutex<Vec<str>> = nobody_yet()
     fn publish_envelope(e: Envelope, upper: Vec<Subscription>) fails { events.ListenerFailed, sql.Error } {
         let todo: Vec<Envelope> = [e.clone()]
         let at: u64 = 0
@@ -107,6 +108,9 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
             let subs: Vec<Subscription> = []
             Listeners.subscriptions(now.kind, mut subs)
             for s in upper { if s.kind == now.kind { subs.push(s.clone()) } }
+            if subs.len() == 0 && unheard.with(|mut kinds: Vec<str>| -> bool { let first = !kinds.contains(now.kind); if first { kinds.push(now.kind.clone()) }; first }) {
+                std.Log.warn("${now.kind} was published, but no listener receives it")
+            }
             let event_id = ""
             for s in subs {
                 match s.phase {
@@ -126,6 +130,8 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
         }
     }
 }
+
+priv fn nobody_yet() -> std.sync.Mutex<Vec<str>> { std.sync.Mutex.new<Vec<str>>([]) }
 
 priv fn envelope(c: Claim) -> Envelope {
     Envelope { kind: c.event_type.clone(), payload: c.serialized_event.clone(), event_id: c.event_id.clone(), attempt: c.completion_attempts.to_u64() }
@@ -150,14 +156,14 @@ pub fn known() -> Vec<Subscription> needs { Listeners, UpperListeners } {
     let subs: Vec<Subscription> = []
     Listeners.subscriptions(EVERY_KIND, mut subs)
     subs.retain({ s => s.phase is .AfterCommit })
-    for s in upper_after_commit() { subs.push(s.clone()) }
+    for s in upper_listeners() { if s.phase is .AfterCommitWithoutTx { subs.push(s.clone()) } }
     subs
 }
 
 /// Claims one publication, runs its listener and records how it ended. Returns when to try again, if it failed.
 priv fn deliver(id: str, mine: Vec<Subscription>, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let c = match claim.in_tx(id, mine, options)? { .Some(c) => c, .None => return .None }
-    let upper = upper_after_commit()
+    let upper = upper_listeners()
     let without_tx = upper.any({ s => s.listener == c.subscriber_id })
     let error = try { if without_tx { attempt_without_tx(c, upper)? } else { attempt.in_tx(c, upper)? }; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
     if error == "" { return .None }
@@ -195,7 +201,7 @@ pub fn deliver_detached() -> u64 needs { UpperListeners, Detached, std.Log } {
     let bad: u64 = 0
     for e in Detached.take() {
         for s in independent(e.kind) {
-            try { UpperListeners.invoke(s.listener, e, upper_after_commit())? } catch {
+            try { UpperListeners.invoke(s.listener, e, upper_listeners())? } catch {
                 events.ListenerFailed { listener, error } => { std.Log.error("independent listener $listener failed: $error"); bad += 1 }
             }
         }

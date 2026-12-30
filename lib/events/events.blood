@@ -6,14 +6,14 @@ namespace events
 pub service Publisher { fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } }
 /// For the block of `with_delivery`, which gives the `worker`.
 pub layer Publisher.WithDelivery(_worker: Worker): Publisher needs { internal.Bus, internal.UpperListeners } {
-    fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } { internal.Bus.publish_envelope(e, internal.upper_after_commit())? }
+    fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } { internal.Bus.publish_envelope(e, internal.upper_listeners())? }
 }
 /// For tests, and for processes that only publish. Publications for `AfterCommit` listeners are stored, and another
 /// process must deliver them. `Independent` listeners do not run: each one is logged as an error, or, if nothing
 /// receives the log, publishing fails.
 pub layer Publisher.WithoutDelivery: Publisher needs { internal.Bus, internal.Detached, internal.UpperListeners, std.Log } {
     fn publish_envelope(e: internal.Envelope) fails { ListenerFailed, sql.Error } {
-        try { internal.Bus.publish_envelope(e, internal.upper_after_commit())? } catch {
+        try { internal.Bus.publish_envelope(e, internal.upper_listeners())? } catch {
             ListenerFailed { listener, error } => { report_lost()?; fail ListenerFailed { listener, error } }
             e => { report_lost()?; fail e }
         }

@@ -65,6 +65,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "no attempts left" => used_up()?
         "recovery during a backlog" => backlog()?
         "published while stopping, without a log" => provide { std.Log.Null } { dropped()? }
+        "an event without listeners" => unheard()?
         _ => "no such scenario"
     }
 }
@@ -129,6 +130,7 @@ pub fn expected(name: str) -> str {
         "no attempts left" => "abandoned=100 scheduled=0 | abandoned=1 scheduled=0 | lowered: claimed=no waiting=0 | abandoned=102 max=3"
         "recovery during a backlog" => "retried=COMPLETED/2 early=yes | completed=601 stale=0 interrupted=COMPLETED:events.Stale"
         "published while stopping, without a log" => "orders=1 error=library_tests.always_fails:events.Stopped | body error=boom | nothing dropped=ok"
+        "an event without listeners" => "logged=2 warned=2 publications=0 only_independent=0"
         _ => "?"
     }
 }
@@ -857,4 +859,28 @@ pub fn start(id: i64, by_script: bool) -> str needs { events.DeliveryNeeds } {
         } }?
         "applied=$applied kept=${n("SELECT count(*) FROM kept")?}"
     } catch { events.ListenerFailed { error, .. } => error, e => "$e" }
+}
+
+// Events that nobody receives.
+
+@derive(std.Json, events.Event)
+priv struct Unheard { id: i64 }
+@derive(std.Json, events.Event)
+priv struct AlsoUnheard { id: i64 }
+@derive(std.Json, events.Event)
+pub struct OnlyIndependent { pub id: i64 }
+@derive(events.Independent)
+pub fn alone_with_it(_e: OnlyIndependent) {}
+@derive(tx.Transactional)
+fn into_the_void() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    events.publish(Unheard { id: 1 })?
+    events.publish(AlsoUnheard { id: 1 })?
+    events.publish(Unheard { id: 2 })?
+    events.publish(OnlyIndependent { id: 1 })?
+}
+fn unheard() -> str needs { Env } fails { sql.Error } {
+    for _ in 0..2 { try { into_the_void.in_tx()? } catch { events.ListenerFailed { .. } => fail sql.Error.Internal, e => fail e } }
+    let log = Notes.all()
+    let each = times(log, "[warn library_tests.Unheard was published, but no listener receives it]") + times(log, "[warn library_tests.AlsoUnheard was published, but no listener receives it]")
+    "logged=$each warned=${times(log, "[warn")} publications=${n("SELECT count(*) FROM event_publication")?} only_independent=${times(log, "OnlyIndependent was published")}"
 }

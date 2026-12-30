@@ -143,6 +143,8 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 - **AfterCommitWithoutTx.** For slow external calls, which would otherwise keep a transaction open, and on SQLite block every other write. Its status is committed after it. To write or to publish, it calls an `in_tx` function. That work stays if the listener then fails, so the next attempt can publish the same result again, as a new event with its own `event_id`. Put the received `event_id` in the result, so that its listeners can recognise a repetition.
 - **`events.Delivery`** in the `needs` of either of the two gives `event_id()` and `attempt()`. The id is the same for every listener of the event and every attempt, so it can be the idempotency key of an external call. In the other modes it does not compile.
 - **Independent.** It may run before the transaction ends, so it must not assume that the publisher's data exists. If it needs that data, use `AfterCommit`. Its queue is in memory and is lost on restart. It has no transaction of its own: to write or to publish, it calls an `in_tx` function. Its failures are lost if the application provides no `std.Log` layer.
+- **An event with no listener of any mode** is logged as a warning, once for each event type and process. Publishing it succeeds.
+- **A listener deployed later does not receive earlier events.** Its rows are written when the event is published, only for the listeners of that moment.
 - `AfterCommit` and `Independent` listeners are queued before `InTransaction` ones run. A synchronous failure cannot stop an independent listener.
 
 ## 5. Publication log

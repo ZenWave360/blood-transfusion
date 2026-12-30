@@ -249,3 +249,5 @@ fn starts_pg(db: str, by_script: bool) -> str needs { Net } fails { sql.Error } 
 test "pg: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts", false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 @tag("postgres")
 test "pg: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts_again", true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
+@tag("postgres")
+test "pg: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an event without listeners", "transfusion_test_an_event_without_listeners", "")? == expected("an event without listeners") } }

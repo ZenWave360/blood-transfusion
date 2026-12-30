@@ -1,4 +1,4 @@
 needs `tx.Current`
 namespace library_tests
 /// Publishing with no transaction.
-test "refused" { provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, tx.CommitSignal.None, tx.sqlite.Join, events.internal.Inbox.Memory, events.internal.Detached.Memory, Notes.Memory, Wiring } { events.publish(OrderPlaced { id: 1, qty: 1 })? } }
+test "refused" { provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, tx.CommitSignal.None, tx.sqlite.Join, events.internal.Inbox.Memory, events.internal.Detached.Memory, std.Log.Null, Notes.Memory, Wiring } { events.publish(OrderPlaced { id: 1, qty: 1 })? } }

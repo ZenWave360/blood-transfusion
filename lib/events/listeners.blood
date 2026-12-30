@@ -31,7 +31,7 @@ pub layer Listeners.None: Listeners {
 }
 
 /// The listeners that have no transaction of the library: `Independent` and `AfterCommitWithoutTx`. They can call functions
-/// that publish. The bus cannot ask who they are, so whoever publishes tells it: `upper` is what `upper_after_commit` returns.
+/// that publish. The bus cannot ask who they are, so whoever publishes tells it: `upper` is what `upper_listeners` returns.
 pub service UpperListeners {
     fn subscriptions(kind: str, mut into: Vec<Subscription>)
     fn invoke(listener: str, e: Envelope, upper: Vec<Subscription>) fails { events.ListenerFailed }
