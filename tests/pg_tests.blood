@@ -210,3 +210,5 @@ test "pg: abandoned" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on
 test "pg: recovery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("recovery", "transfusion_test_recovery", "")? == expected("recovery") } }
 @tag("postgres")
 test "pg: without a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("without a transaction", "transfusion_test_without_a_transaction", "")? == expected("without a transaction") } }
+@tag("postgres")
+test "pg: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("delivery data", "transfusion_test_delivery_data", "")? == expected("delivery data") } }

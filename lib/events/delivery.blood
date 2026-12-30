@@ -118,16 +118,19 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
     }
 }
 
+priv fn envelope(c: Claim) -> Envelope {
+    Envelope { kind: c.event_type.clone(), payload: c.serialized_event.clone(), event_id: c.event_id.clone(), attempt: c.completion_attempts.to_u64() }
+}
 /// One listener, its writes, its events and its status, in one transaction.
 @derive(tx.Transactional)
 pub fn attempt(c: Claim) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current } fails { events.ListenerFailed, sql.Error } {
-    for more in invoke(c.subscriber_id, Envelope { kind: c.event_type.clone(), payload: c.serialized_event.clone() })? { Bus.publish_envelope(more)? }
+    for more in invoke(c.subscriber_id, envelope(c))? { Bus.publish_envelope(more)? }
     if !complete(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 
 /// The listener alone. Its status is committed after it, so its work is there even when that fails.
 fn attempt_without_tx(c: Claim) needs { sql.Db, Listeners, tx.Manager } fails { events.ListenerFailed, sql.Error } {
-    Listeners.invoke(c.subscriber_id, Envelope { kind: c.event_type.clone(), payload: c.serialized_event.clone() })?
+    Listeners.invoke(c.subscriber_id, envelope(c))?
     if !complete_alone.in_tx(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 @derive(tx.Transactional)

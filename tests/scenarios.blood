@@ -54,6 +54,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "abandoned" => retrying(99)?
         "recovery" => recovering()?
         "without a transaction" => calling_out()?
+        "delivery data" => who_am_i()?
         _ => "no such scenario"
     }
 }
@@ -107,6 +108,7 @@ pub fn expected(name: str) -> str {
         "abandoned" => "ABANDONED:library_tests.Boom attempts=4 tries=4 audit=0 logged=1 again=4"
         "recovery" => "stale=COMPLETED:events.Stale attempts=1 lease=COMPLETED:events.LeaseExpired attempts=2 last=ABANDONED:events.LeaseExpired logged=1"
         "without a transaction" => "ok waited=false direct=refused audit=1 first=FAILED:library_tests.Boom | COMPLETED:library_tests.Boom attempts=2 audit=2"
+        "delivery data" => "in_tx=1,2 alone=1 same_event=true other_event=true tag=true"
         _ => "?"
     }
 }
@@ -567,4 +569,18 @@ fn calling_out() -> str needs { Env } fails { sql.Error } {
         "$wrote waited=$waited direct=${if Notes.all().contains("[refused]") && !Notes.all().contains("[wrote]") { "refused" } else { "wrote" }} audit=$after"
     } }?
     "$out first=$first | ${status("library_tests.call_out")?} attempts=${tried("library_tests.call_out")?} audit=${n("SELECT count(*) FROM audit")?}"
+}
+
+// What a listener knows about its delivery.
+
+fn who_am_i() -> str needs { Env } fails { sql.Error } {
+    events.with_delivery(FAST) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        try { numbered.in_tx(1)? } catch { _ => () }
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 3)
+    } }?
+    let log = Notes.all()
+    let row = sql"SELECT * FROM event_publication WHERE subscriber_id = 'library_tests.number_alone'".query_as<events.Publication>()?[0].clone()
+    let tag = sql"SELECT * FROM event_publication WHERE subscriber_id = 'library_tests.on_tag'".query_as<events.Publication>()?[0].clone()
+    let both = log.contains("[in_tx 1 ${row.event_id}]") && log.contains("[in_tx 2 ${row.event_id}]") && log.contains("[alone 1 ${row.event_id}]")
+    "in_tx=${if log.contains("[in_tx 1") { "1" } else { "" }},${if log.contains("[in_tx 2") { "2" } else { "" }} alone=${if log.contains("[alone 2") { "2" } else { "1" }} same_event=$both other_event=${tag.event_id != row.event_id} tag=${tag.serialized_event.contains(row.event_id)}"
 }

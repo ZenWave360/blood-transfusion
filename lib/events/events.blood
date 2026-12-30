@@ -37,6 +37,14 @@ pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails 
     Publisher.publish_envelope(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?
 }
 
+/// The stored delivery that an `AfterCommit` or `AfterCommitWithoutTx` listener is handling. The listener asks for it in its `needs`.
+pub service Delivery {
+    /// The same for every listener of the event and for every attempt, so it can be the idempotency key of an external call.
+    fn event_id() -> str
+    /// 1 the first time.
+    fn attempt() -> u64
+}
+
 /// A listener that did not finish. `error` names the listener's own error.
 @derive(Eq, Show)
 pub struct ListenerFailed { pub listener: str, pub error: str }
@@ -73,12 +81,12 @@ pub trait Event { fn kind(probe: Option<Self>) -> str }
 
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
 pub trait InTransaction {}
-@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Attempt])
 pub trait AfterCommit {}
 /// Like `AfterCommit`, but the listener runs with no transaction open, for slow external calls. It cannot publish.
 /// To write, it calls an `in_tx` function, and that stays if the listener then fails. Everything it does can happen twice:
 /// after a crash, and also when it takes longer than its lease, even while it is still running.
-@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Attempt])
 pub trait AfterCommitWithoutTx {}
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents, internal.Through, internal.Bus])
 pub trait Independent {}

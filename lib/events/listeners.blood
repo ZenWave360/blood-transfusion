@@ -4,9 +4,14 @@ namespace events.internal
 @derive(Copy, Eq, Show)
 pub enum Phase { InTransaction, AfterCommit, AfterCommitWithoutTx, Independent }
 
-/// An event as stored: its type's full name and its JSON.
+/// An event as stored: its type's full name and its JSON. The rest is only there while an after-commit listener runs.
 @derive(std.Json)
-pub struct Envelope { pub kind: str, pub payload: str }
+pub struct Envelope { pub kind: str, pub payload: str, pub event_id: str = "", pub attempt: u64 = 0 }
+/// The generated listener layer provides it.
+pub layer Attempt(event: str, number: u64): events.Delivery {
+    fn event_id() -> str { event.clone() }
+    fn attempt() -> u64 { number }
+}
 pub struct Subscription { pub listener: str, pub phase: Phase }
 
 /// Asks `subscriptions` for every listener, whatever its event.
@@ -92,9 +97,15 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let env = std.meta.local(mut b, "e")
     let ev = quote { $decode_fn::<$(event_ty)>($id, $env)? }
     let publishes = false
+    let asks = false
     let extra: Vec<std.meta.Def> = []
     for d in sig.needs {
         if independent && d.id == s.uses[8].id { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
+        if std.meta.def_info(s, d).path == "events.Delivery" {
+            if phase != "AfterCommit" && !without_tx { fail std.meta.Refused { field: "", reason: "only a listener that runs after the commit has a stored delivery" } }
+            asks = true
+            continue
+        }
         if without_tx && (d.id == s.uses[6].id || d.id == s.uses[8].id) { fail std.meta.Refused { field: "", reason: "a listener without a transaction cannot publish" } }
         if d.id == s.uses[6].id || d.id == s.uses[8].id { publishes = true } else { extra.push(d) }
     }
@@ -108,10 +119,12 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let run = if sig.fails.len() == 0 {
         let args: Vec<std.meta.CallArg> = [std.meta.read_arg(ev)]
         let call = quote { $target(..$args) }
+        let call = if asks { delivering(s, mut b, env, call)? } else { call }
         if publishes { publishing(s, mut b, independent, call) } else { call }
     } else {
         let args: Vec<std.meta.CallArg> = [std.meta.read_arg(std.meta.local(mut b, "event"))]
         let plain = quote { $target(..$args)? }
+        let plain = if asks { delivering(s, mut b, env, plain)? } else { plain }
         let call = if publishes { publishing(s, mut b, independent, plain) } else { plain }
         let arms: Vec<std.meta.MatchArm> = []
         for d in sig.fails { fail_arms(s, mut b, d, id, failed_fn, mut arms) }
@@ -132,6 +145,15 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
         ],
         target: .Some(svc),
     }])
+}
+
+/// Runs `body` with what it may know about its own delivery.
+priv fn delivering(s: std.meta.Schema, mut b: std.meta.Builder, env: std.meta.Expr, body: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let callee = std.meta.declared_use(s, "events.internal.Attempt")?
+    let event_id = quote { $env.event_id }
+    let attempt = quote { $env.attempt }
+    let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee, type_args: [], has_member: false, member: "", args: [std.meta.read_arg(event_id), std.meta.read_arg(attempt)] })
+    std.meta.push_expr(mut b, std.meta.ExprNode.ProvideItems { items: [.Wiring { item: std.meta.read_arg(layer) }], body })
 }
 
 /// Runs `body` with a publisher. For a listener that the bus calls, one that only takes notes: its layer cannot need the bus.

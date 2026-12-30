@@ -1,0 +1,4 @@
+only a listener that runs after the commit has a stored delivery
+namespace library_tests
+@derive(events.InTransaction)
+pub fn asks(_e: OrderPlaced) needs { events.Delivery } { let _ = events.Delivery.attempt() }
