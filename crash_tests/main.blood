@@ -35,16 +35,22 @@ pub fn work(e: Job) needs { sql.Db, Fate } fails { sql.Error } {
 }
 @derive(events.AfterCommit)
 pub fn trap(e: Poison) { let one = [1u64]; let _ = one[one.len() + e.id.to_u64()] }
-pub bundle Module = { work.Listener, trap.Listener }
+/// Has an effect outside the database: a line on standard output.
+@derive(std.Json, events.Event)
+pub struct Call { pub id: i64 }
+@derive(events.AfterCommitWithoutTx)
+pub fn call(e: Call) needs { Fate, std.sys.Stdio } { say("called ${e.id}"); Fate.here("after the call") }
+pub bundle Module = { work.Listener, call.Listener, trap.Listener }
 
 @derive(tx.Transactional)
-fn publish(jobs: i64, poison: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+fn publish(jobs: i64, poison: i64, calls: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
     for id in 0..poison { events.publish(Poison { id })? }
+    for id in 0..calls { events.publish(Call { id })? }
     for id in 0..jobs { events.publish(Job { id })? }
 }
 fn publishing() -> str needs { sql.Db, tx.Manager, events.Publisher, std.sys.Env } {
     let jobs = number("JOBS")
-    try { publish.in_tx(jobs, number("POISON"))?; "published" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
+    try { publish.in_tx(jobs, number("POISON"), number("CALLS"))?; "published" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
 }
 fn number(name: str) -> i64 needs { std.sys.Env } { let s = std.sys.Env.var(name) ?? "0"; std.num.parse_i64(s) ?? 0 }
 

@@ -102,7 +102,7 @@ pub layer Transactional: Bus needs { Listeners, Detached, sql.Db, tx.Manager } {
             for s in subs {
                 match s.phase {
                     .InTransaction | .Independent => ()
-                    .AfterCommit => {
+                    .AfterCommit | .AfterCommitWithoutTx => {
                         let row = register(event_id, s.listener, now)?
                         event_id = row.event_id.clone()
                         tx.Manager.remember(tx.Note { topic: PUBLISHED, id: 0, data: row.id.clone() })?
@@ -125,25 +125,40 @@ pub fn attempt(c: Claim) needs { sql.Db, Listeners, Bus, tx.Manager, tx.Current 
     if !complete(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 
+/// The listener alone. Its status is committed after it, so its work is there even when that fails.
+fn attempt_without_tx(c: Claim) needs { sql.Db, Listeners, tx.Manager } fails { events.ListenerFailed, sql.Error } {
+    Listeners.invoke(c.subscriber_id, Envelope { kind: c.event_type.clone(), payload: c.serialized_event.clone() })?
+    if !complete_alone.in_tx(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
+}
+@derive(tx.Transactional)
+fn complete_alone(c: Claim) -> bool needs { sql.Db } fails { sql.Error } { complete(c)? }
+priv fn runs_without_tx(c: Claim) -> bool needs { Listeners } {
+    let subs: Vec<Subscription> = []
+    Listeners.subscriptions(c.event_type, mut subs)
+    for s in subs { if s.listener == c.subscriber_id { return s.phase is .AfterCommitWithoutTx } }
+    false
+}
+
 /// The after-commit listeners of this application. Only their publications are claimed.
 pub fn known() -> Vec<str> needs { Listeners } {
     let subs: Vec<Subscription> = []
     Listeners.subscriptions(EVERY_KIND, mut subs)
     let out: Vec<str> = []
-    for s in subs { if s.phase is .AfterCommit { out.push(s.listener.clone()) } }
+    for s in subs { if s.phase is .AfterCommit | .AfterCommitWithoutTx { out.push(s.listener.clone()) } }
     out
 }
 
 /// Claims one publication, runs its listener and records how it ended. Returns when to try again, if it failed.
 priv fn deliver(id: str, options: events.DeliveryOptions, cancelled: || -> bool) -> Option<std.time.Duration> needs { Listeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let c = match claim.in_tx(id, options.lease)? { .Some(c) => c, .None => return .None }
-    let error = try { attempt.in_tx(c)?; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
+    let without_tx = runs_without_tx(c)
+    let error = try { if without_tx { attempt_without_tx(c)? } else { attempt.in_tx(c)? }; "" } catch { events.ListenerFailed { error, .. } => error, e => "sql.$e" }
     if error == "" { return .None }
     // The listener did not fail by itself. A `defer` is not cancelled, so the publication does not wait for its lease.
     if cancelled() { defer { let _ = (try record_failure.in_tx(c, "events.Cancelled", .Some(std.time.millis(0)))).ok() }; return .None }
     let retry = retry_after(c.completion_attempts, options)
     if !record_failure.in_tx(c, error, retry)? {
-        std.Log.warn("listener ${c.subscriber_id} ran longer than its lease: its work was undone, and the event goes to another attempt")
+        std.Log.warn("listener ${c.subscriber_id} ran longer than its lease: ${if without_tx { "its work stays" } else { "its work was undone" }}, and the event goes to another attempt")
         return .None
     }
     if retry is .None { log_abandoned(Abandoned { id: c.id.clone(), subscriber_id: c.subscriber_id.clone(), completion_attempts: c.completion_attempts, last_error: .Some(error) }) }

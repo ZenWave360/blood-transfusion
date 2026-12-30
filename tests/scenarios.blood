@@ -53,6 +53,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "retries" => retrying(3)?
         "abandoned" => retrying(99)?
         "recovery" => recovering()?
+        "without a transaction" => calling_out()?
         _ => "no such scenario"
     }
 }
@@ -105,6 +106,7 @@ pub fn expected(name: str) -> str {
         "retries" => "COMPLETED:library_tests.Boom attempts=3 tries=3 audit=1 logged=0 again=3"
         "abandoned" => "ABANDONED:library_tests.Boom attempts=4 tries=4 audit=0 logged=1 again=4"
         "recovery" => "stale=COMPLETED:events.Stale attempts=1 lease=COMPLETED:events.LeaseExpired attempts=2 last=ABANDONED:events.LeaseExpired logged=1"
+        "without a transaction" => "ok waited=false direct=refused audit=1 first=FAILED:library_tests.Boom | COMPLETED:library_tests.Boom attempts=2 audit=2"
         _ => "?"
     }
 }
@@ -546,4 +548,23 @@ fn tried(listener: str) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT
 fn interrupted(listener: str, attempts: i64, lease_until: str) needs { sql.Db } fails { sql.Error } {
     let id = "00000000-0000-4000-8000-00000000001$attempts"
     sql.exec_script("INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date, lease_until, attempt_token) VALUES('$id', '$id', '$listener', 'library_tests.Tagged', '{\"tag\":\"x\"}', 'PROCESSING', $attempts, $lease_until, $lease_until, '$id')")?
+}
+
+// Listeners without a transaction.
+
+/// Another task writes while the listener is busy, also on SQLite. The listener's own write survives its failure, so it happens twice.
+fn calling_out() -> str needs { Env } fails { sql.Error } {
+    let first = ""
+    let out = events.with_delivery(.{ first_retry: std.time.millis(300) }) { worker => provide { events.Publisher.WithDelivery(worker) } {
+        try { outside.in_tx(2)? } catch { _ => () }
+        for _ in 0..200 { if Notes.all().contains("[nap]") { break }; std.tasks.sleep(std.time.millis(5)) ?? break }
+        let wrote = try { clear.in_tx()?; "ok" } catch { e => "sql $e" }
+        let waited = n("SELECT count(*) FROM audit")? > 0
+        until("SELECT count(*) FROM event_publication WHERE status = 'FAILED'", 1)
+        let after = n("SELECT count(*) FROM audit")?
+        first = status("library_tests.call_out")?
+        until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
+        "$wrote waited=$waited direct=${if Notes.all().contains("[refused]") && !Notes.all().contains("[wrote]") { "refused" } else { "wrote" }} audit=$after"
+    } }?
+    "$out first=$first | ${status("library_tests.call_out")?} attempts=${tried("library_tests.call_out")?} audit=${n("SELECT count(*) FROM audit")?}"
 }

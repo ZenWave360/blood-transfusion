@@ -4,7 +4,7 @@
 # Usage: ./gen_listeners.sh examples/shop/inventory examples/shop/notify
 for pkg in "$@"; do
   names=$(find "$pkg" -name '*.blood' ! -name '*.gen.blood' ! -name '*_tests.blood' -exec awk '
-    /^@derive\(events\.(InTransaction|AfterCommit|Independent)\)/ { hit = 1; next }
+    /^@derive\(events\.(InTransaction|AfterCommit|AfterCommitWithoutTx|Independent)\)/ { hit = 1; next }
     hit && /^pub fn / { sub(/^pub fn /, ""); sub(/\(.*/, ""); print $0 ".Listener" }
     { hit = 0 }' {} + | sort | paste -sd, - | sed 's/,/, /g')
   [ -n "$names" ] || { rm -f "$pkg/listeners.gen.blood"; continue; }

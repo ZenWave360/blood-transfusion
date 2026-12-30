@@ -115,6 +115,22 @@ pub fn tries() -> u64 needs { Notes } { (Notes.all().len() - Notes.all().replace
 @derive(tx.Transactional)
 pub fn shaky(good_at: u64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Shaky { good_at })? }
 
+/// Calls something outside, writes down the answer in its own transaction, and may fail after that.
+@derive(std.Json, events.Event)
+pub struct Outside { pub good_at: u64 }
+@derive(events.AfterCommitWithoutTx)
+pub fn call_out(e: Outside) needs { sql.Db, tx.Manager, Audit, Nap, Notes } fails { sql.Error, Boom, Stopped } {
+    Notes.add("try")
+    Notes.add(try { Audit.record(5)?; "wrote" } catch { sql.Error.Transaction => "refused", _ => "other" })
+    Nap.nap()?
+    answered.in_tx()?
+    if tries() < e.good_at { fail Boom {} }
+}
+@derive(tx.Transactional)
+fn answered() needs { Audit } fails { sql.Error } { Audit.record(1)? }
+@derive(tx.Transactional)
+pub fn outside(good_at: u64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Outside { good_at })? }
+
 @derive(tx.Transactional)
 pub fn place(id: i64, qty: i64, boom: bool) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES($id, $qty)".exec()?
@@ -134,7 +150,7 @@ pub fn tagged(tag: str) needs { sql.Db, tx.Current, events.Publisher } fails { s
 pub fn shipped() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(OrderShipped { id: 1 })? }
 
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
-pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener }
+pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener }
 /// The library's tests run the worker's steps by hand, so they publish without `with_delivery`.
 pub layer Publishing: events.Publisher needs { events.internal.Bus } {
     fn publish_envelope(e: events.internal.Envelope) fails { events.ListenerFailed, sql.Error } { events.internal.Bus.publish_envelope(e)? }

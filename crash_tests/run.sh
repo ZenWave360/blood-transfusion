@@ -35,6 +35,15 @@ in_listener() { # name, place
   expect "  delivered once after the lease" "first=1 second=1 jobs=1 workers=1 | 1 COMPLETED attempts=2 events.LeaseExpired" "$(app DB="$db")"
   drop "$1"
 }
+outside() {
+  new call
+  app DB="$db" DO=publish CALLS=1 > /dev/null
+  out="$(app DB="$db" DO=serve CRASH_AT="after the call")"
+  expect "killed without a transaction, after an external call" "called 0, first=0 second=0 jobs=0 workers=0 | 1 PROCESSING attempts=1" "$out, $(app DB="$db")"
+  out="$(app DB="$db" DO=serve)"
+  expect "  the call happens again" "called 0, first=0 second=0 jobs=0 workers=0 | 1 COMPLETED attempts=2 events.LeaseExpired" "$out, $(app DB="$db")"
+  drop call
+}
 trapping() {
   new trap
   app DB="$db" DO=publish JOBS=2 POISON=1 > /dev/null
@@ -61,9 +70,9 @@ one_dies() {
 }
 all() {
   # Independent databases, so at the same time.
-  after_commit > "$dir/$kind.1" & in_listener during during > "$dir/$kind.2" & in_listener work "after work" > "$dir/$kind.3" & trapping > "$dir/$kind.4" &
+  after_commit > "$dir/$kind.1" & in_listener during during > "$dir/$kind.2" & in_listener work "after work" > "$dir/$kind.3" & trapping > "$dir/$kind.4" & outside > "$dir/$kind.7" &
   [ $kind = postgres ] && { two_processes > "$dir/$kind.5" & one_dies > "$dir/$kind.6" & }
-  wait; cat "$dir/$kind".[1-6]
+  wait; cat "$dir/$kind".[1-7]
 }
 kind=sqlite; all
 if [ -n "$TRANSFUSION_PG_URL" ]; then kind=postgres; all; fi

@@ -75,6 +75,11 @@ pub trait Event { fn kind(probe: Option<Self>) -> str }
 pub trait InTransaction {}
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
 pub trait AfterCommit {}
+/// Like `AfterCommit`, but the listener runs with no transaction open, for slow external calls. It cannot publish.
+/// To write, it calls an `in_tx` function, and that stays if the listener then fails. Everything it does can happen twice:
+/// after a crash, and also when it takes longer than its lease, even while it is still running.
+@deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager])
+pub trait AfterCommitWithoutTx {}
 @deriver(internal.derive_listener, outputs: ["layer {T}.Listener"], uses: [internal.Listeners, internal.Phase, internal.decode, internal.failed, internal.subscribe, internal.Deferred, Publisher, tx.internal.Open, tx.Current, tx.Manager, internal.Independents, internal.Through, internal.Bus])
 pub trait Independent {}
 

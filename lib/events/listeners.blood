@@ -2,7 +2,7 @@
 namespace events.internal
 
 @derive(Copy, Eq, Show)
-pub enum Phase { InTransaction, AfterCommit, Independent }
+pub enum Phase { InTransaction, AfterCommit, AfterCommitWithoutTx, Independent }
 
 /// An event as stored: its type's full name and its JSON.
 @derive(std.Json)
@@ -71,6 +71,7 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let id = info.path.clone()
     let phase = std.meta.def_info(s, s.trait_def).name.clone()
     let independent = phase == "Independent"
+    let without_tx = phase == "AfterCommitWithoutTx"
     let svc = std.meta.declared_use(s, if independent { "events.internal.Independents" } else { "events.internal.Listeners" })?
     let phase_def = std.meta.declared_use(s, "events.internal.Phase")?
     let decode_fn = std.meta.declared_use(s, "events.internal.decode")?
@@ -94,6 +95,7 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let extra: Vec<std.meta.Def> = []
     for d in sig.needs {
         if independent && d.id == s.uses[8].id { fail std.meta.Refused { field: "", reason: "an independent listener has no transaction to publish in" } }
+        if without_tx && (d.id == s.uses[6].id || d.id == s.uses[8].id) { fail std.meta.Refused { field: "", reason: "a listener without a transaction cannot publish" } }
         if d.id == s.uses[6].id || d.id == s.uses[8].id { publishes = true } else { extra.push(d) }
     }
     if publishes {

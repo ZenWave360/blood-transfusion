@@ -1,0 +1,5 @@
+a listener without a transaction cannot publish
+namespace library_tests
+/// Nothing would commit the publication together with the listener.
+@derive(events.AfterCommitWithoutTx)
+pub fn publishes(_e: OrderPlaced) needs { tx.Current, events.Publisher } fails { events.ListenerFailed, sql.Error } { events.publish(OrderShipped { id: 1 })? }
