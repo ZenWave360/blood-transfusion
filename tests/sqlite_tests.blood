@@ -54,7 +54,7 @@ test "sqlite: independent listener that writes alone" { provide { std.sys.Host, 
 test "sqlite: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("batches that write")? == expected("batches that write") } }
 test "sqlite: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("almost the migrations table")? == expected("almost the migrations table") } }
 /// The text check: what it lets through, and the unusual reads it refuses.
-test "sqlite: reads outside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("reads outside a transaction")? == "ran ran ran ran | refused refused refused" } }
+test "sqlite: reads outside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("reads outside a transaction")? == "ran ran ran ran ran | refused refused refused refused refused refused refused refused refused" } }
 test "sqlite: a block with delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block with delivery")? == expected("a block with delivery") } }
 test "sqlite: a block with delivery that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block with delivery that fails")? == expected("a block with delivery that fails") } }
 test "sqlite: a block that fails during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a block that fails during a listener")? == expected("a block that fails during a listener") } }

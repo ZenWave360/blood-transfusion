@@ -198,7 +198,7 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 
 **Every write needs `in_tx`. Outside it, only reads are allowed.** Anything else fails with `sql.Error.Transaction` and writes nothing. This also stops a write from a task forked inside a transaction, for example through `with_timeout` in a repository.
 - **PostgreSQL enforces it.** A query outside a transaction runs in a read-only one, in the same round trip. The server refuses `INSERT ... RETURNING`, a `WITH` that writes, and a `SELECT` that calls a writing function.
-- **On SQLite it is a check of the SQL text.** It accepts `SELECT`, `VALUES`, and a `WITH` without writing keywords. It rejects everything else, including unusual reads such as `EXPLAIN` and `PRAGMA`.
+- **On SQLite it is a check of the SQL text.** It accepts one `SELECT`, one `VALUES`, or one `WITH` without writing keywords, not even as names. It rejects everything else, including several statements in one text and unusual reads such as `EXPLAIN` and `PRAGMA`. It is a second barrier for a write hidden in a query: the driver of Blood 0.0.25 refuses the ones we tried, as the tests show.
 - **`SELECT ... FOR UPDATE` needs `in_tx`.** PostgreSQL refuses it outside. SQLite has no such statement.
 - **Creating the schema at startup** works outside `in_tx` with `sql.exec_script` and with `sql.migrate`. `sql.migrate` creates its own table first, and that one statement is allowed by comparing its whole text, on both databases. If a later Blood version changes that text, `sql.migrate` fails with `sql.Error.Transaction` until the library is updated.
 

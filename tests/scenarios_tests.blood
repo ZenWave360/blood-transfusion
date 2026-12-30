@@ -335,7 +335,9 @@ fn almost() -> str needs { sql.Db } fails { sql.Error } {
 
 fn odd_reads() -> str needs { sql.Db } {
     let out = ""
-    for q in ["SELECT 1", "/* INSERT */ select 'DELETE' -- UPDATE", "WITH x AS (SELECT 'INTO' AS updated) SELECT updated FROM x", "VALUES (1)", "", "EXPLAIN SELECT 1", "PRAGMA user_version", "SELECT 1 INTO x"] {
+    for q in ["SELECT 1", "/* INSERT */ select 'DELETE' -- UPDATE", "WITH x AS (SELECT 'INTO' AS updated) SELECT updated FROM x", "VALUES (1)", "SELECT 1; -- UPDATE", "",
+        "EXPLAIN SELECT 1", "PRAGMA user_version", "SELECT 1 INTO x", "SELECT 1; SELECT 2", "SELECT 'x'; UPDATE stock SET qty = 0 RETURNING qty", "SELECT 1; /* two */ DELETE FROM stock",
+        "WITH x AS (SELECT 1 AS key) UPDATE stock SET qty = 0 RETURNING qty", "WITH x AS (SELECT 1 AS for) UPDATE stock SET qty = 0 RETURNING qty", "WITH x AS (SELECT 1 AS key /* gap */) UPDATE OR REPLACE stock SET qty = 0 RETURNING qty"] {
         out.push(if q == "" { "| " } else { try { let _ = sql.Db.run(.Auto, .Query, q, [], 0)?; "ran " } catch { sql.Error.Transaction => "refused ", e => "$e " } })
     }
     out.trim().clone()

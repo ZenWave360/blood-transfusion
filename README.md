@@ -179,7 +179,7 @@ rename.in_tx(1, "Ana")?
 Si el error aparece en un listener `Independent`, llega al log como `independent listener orders.notify failed: sql.Error.Transaction`. El listener debe llamar a una función `in_tx`.
 
 - **PostgreSQL lo garantiza:** rechaza también `INSERT ... RETURNING`, un `WITH` que escribe y un `SELECT` que llama a una función que escribe.
-- **En SQLite es una comprobación del texto del SQL.** Rechaza lecturas poco comunes, como `EXPLAIN` o `PRAGMA`.
+- **En SQLite es una comprobación del texto del SQL.** Rechaza varias sentencias en un mismo texto y lecturas poco comunes, como `EXPLAIN` o `PRAGMA`.
 - **`SELECT ... FOR UPDATE` necesita `in_tx`.**
 - **Crear el esquema al arrancar** funciona sin `in_tx`, con `sql.exec_script` o con `sql.migrate`.
 
