@@ -76,7 +76,7 @@ pub fn retry_abandoned(id: str) -> bool needs { sql.Db, tx.Current } fails { sql
 /// Its times are UTC milliseconds on SQLite.
 pub const SCHEMA_SQLITE: str = """
 CREATE TABLE IF NOT EXISTS event_publication(
-    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, subscriber_id TEXT NOT NULL, event_type TEXT NOT NULL, serialized_event TEXT NOT NULL,
+    id TEXT NOT NULL PRIMARY KEY, event_id TEXT NOT NULL, subscriber_id TEXT NOT NULL, event_type TEXT NOT NULL, serialized_event TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('PUBLISHED', 'PROCESSING', 'COMPLETED', 'FAILED', 'RESUBMITTED', 'ABANDONED')),
     completion_attempts INTEGER NOT NULL, publication_date INTEGER NOT NULL, processing_started_at INTEGER, completion_date INTEGER,
     last_failure_date INTEGER, last_resubmission_date INTEGER, next_attempt_at INTEGER, lease_until INTEGER, attempt_token TEXT, last_error TEXT,
@@ -86,7 +86,7 @@ CREATE INDEX IF NOT EXISTS event_publication_completed ON event_publication(comp
 """
 pub const SCHEMA_PG: str = """
 CREATE TABLE IF NOT EXISTS event_publication(
-    id UUID PRIMARY KEY, event_id UUID NOT NULL, subscriber_id TEXT NOT NULL, event_type TEXT NOT NULL, serialized_event TEXT NOT NULL,
+    id UUID NOT NULL PRIMARY KEY, event_id UUID NOT NULL, subscriber_id TEXT NOT NULL, event_type TEXT NOT NULL, serialized_event TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('PUBLISHED', 'PROCESSING', 'COMPLETED', 'FAILED', 'RESUBMITTED', 'ABANDONED')),
     completion_attempts BIGINT NOT NULL, publication_date TIMESTAMPTZ NOT NULL, processing_started_at TIMESTAMPTZ, completion_date TIMESTAMPTZ,
     last_failure_date TIMESTAMPTZ, last_resubmission_date TIMESTAMPTZ, next_attempt_at TIMESTAMPTZ, lease_until TIMESTAMPTZ, attempt_token UUID, last_error TEXT,

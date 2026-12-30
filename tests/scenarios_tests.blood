@@ -69,6 +69,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "new events while retries never end" => streaming("both")?
         "old rows while retries never end" => streaming("old")?
         "a retry while new events never end" => streaming("new")?
+        "a publication without a mandatory value" => mandatory()?
         _ => "no such scenario"
     }
 }
@@ -137,6 +138,7 @@ pub fn expected(name: str) -> str {
         "new events while retries never end" => "new=yes retried=yes"
         "old rows while retries never end" => "new=yes retried=yes"
         "a retry while new events never end" => "new=yes retried=yes"
+        "a publication without a mandatory value" => "complete=stored id=refused event_id=refused subscriber_id=refused event_type=refused serialized_event=refused status=refused completion_attempts=refused publication_date=refused publications=1"
         _ => "?"
     }
 }
@@ -922,4 +924,20 @@ fn streaming(mode: str) -> str needs { Env } fails { sql.Error, events.ListenerF
     } }?
     let (new, retried) = streamed()
     "new=${if new >= share { "yes" } else { "$new" }} retried=${if retried >= share { "yes" } else { "$retried" }}"
+}
+
+// The table.
+
+/// Every column that a new publication fills. The others are empty until something happens to it.
+fn mandatory() -> str needs { Env } fails { sql.Error } {
+    let id = "'00000000-0000-4000-8000-000000000001'"
+    let columns = [("id", id.clone()), ("event_id", id), ("subscriber_id", "'l'"), ("event_type", "'t'"), ("serialized_event", "'{}'"), ("status", "'PUBLISHED'"), ("completion_attempts", "0"), ("publication_date", if sql.Db.dialect() is .Sqlite { "0" } else { "now()" })]
+    let out = ""
+    for missing in ["complete", "id", "event_id", "subscriber_id", "event_type", "serialized_event", "status", "completion_attempts", "publication_date"] {
+        let (names, values) = ("", "")
+        for c in columns { if c.0 != missing { let comma = if names == "" { "" } else { ", " }; names.push("$comma${c.0}"); values.push("$comma${c.1}") } }
+        let stored = try { sql.exec_script("INSERT INTO event_publication($names) VALUES($values)")?; "stored" } catch { _ => "refused" }
+        out.push("$missing=$stored ")
+    }
+    "${out}publications=${n("SELECT count(*) FROM event_publication")?}"
 }

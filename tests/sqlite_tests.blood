@@ -136,3 +136,4 @@ test "sqlite: an event without listeners" { provide { std.sys.Host, std.tasks.Po
 test "sqlite: new events while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("new events while retries never end")? == expected("new events while retries never end") } }
 test "sqlite: old rows while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("old rows while retries never end")? == expected("old rows while retries never end") } }
 test "sqlite: a retry while new events never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a retry while new events never end")? == expected("a retry while new events never end") } }
+test "sqlite: a publication without a mandatory value" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a publication without a mandatory value")? == expected("a publication without a mandatory value") } }
