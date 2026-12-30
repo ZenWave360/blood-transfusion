@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.25
+  # The commit of its tag v0.0.25. The installer checks the SHA-256 of what it downloads from the release.
+  BLOOD_COMMIT: 427981f4d5a53da52eaa1f70b75170bd23c2de46
+  TRANSFUSION_PG_URL: postgres://postgres:postgres@127.0.0.1:5432
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Check, example and refused uses
+            run: |
+              blood check
+              blood run app.main
+              sh tests/refused.sh
+          - name: SQLite tests
+            run: blood test --skip-tag postgres
+          - name: PostgreSQL tests
+            run: blood test --tag postgres
+          - name: Crash tests
+            run: sh crash_tests/run.sh
+          - name: Forgotten listeners
+            run: |
+              sh check_listeners.sh app.main crash_tests.main
+              sh tests/check_listeners.sh
+    services:
+      postgres:
+        image: postgres:16.3
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Show the version
+        run: blood --version
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}
