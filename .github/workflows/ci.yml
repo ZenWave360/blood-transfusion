@@ -60,7 +60,9 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Show the version
-        run: blood --version
+      - name: Get the packages
+        run: |
+          blood --version
+          blood pkg fetch
       - name: ${{ matrix.name }}
         run: ${{ matrix.run }}

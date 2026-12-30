@@ -257,6 +257,7 @@ Not decided and not promised:
 ## Development
 
 ```sh
+blood pkg fetch                                  # once, in a new copy of the repository
 blood check
 blood test --skip-tag postgres                   # no server needed
 ./test_pg.sh                                     # starts a temporary PostgreSQL in Docker
