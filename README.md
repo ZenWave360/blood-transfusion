@@ -139,7 +139,7 @@ El compilador rechaza `service Handler<E>`, `Vec<dyn Listener>` y guardar en una
 
 `@derive(tx.Transactional)` sobre una función genera `<nombre>.in_tx`: abre la transacción, ejecuta la función y hace commit o rollback. Todo lo provisto encima de la capa que se une a la transacción (publicador, listeners, repositorios) participa en ella.
 
-- Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`.
+- Anidada, se comporta como `NESTED` de Spring (savepoint), no como `REQUIRED`. Si el rollback anidado falla, toda la transacción queda inválida: lo que venga después falla con `sql.Error.Transaction` y no se guarda nada.
 - Cualquier error tipado hace rollback.
 - Publicar fuera de una transacción no compila.
 

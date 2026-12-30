@@ -87,3 +87,34 @@ test "sqlite: retention" { provide { std.sys.Host, std.tasks.PoolTasks } { asser
 test "sqlite: an answer from outside is published" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("an answer from outside is published")? == expected("an answer from outside is published") } }
 test "sqlite: retrying an abandoned publication" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("retrying an abandoned publication")? == expected("retrying an abandoned publication") } }
 test "sqlite: retrying while delivering" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("retrying while delivering")? == expected("retrying while delivering") } }
+test "sqlite: a nested rollback that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a nested rollback that fails")? == expected("a nested rollback that fails") } }
+test "sqlite: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a caught conflict")? == expected("a caught conflict") } }
+/// The database refuses `ROLLBACK TO`, for example because the disk is full.
+layer UndoFails: sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(scope: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(scope, kind, s, params, stmt_id)? }
+    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(scope, ops)? }
+    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        if op is .Rollback { fail sql.Error.Busy }
+        sql.Db.run_savepoint(id, op, seq)?
+    }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(id: u64) fails { sql.Error } { sql.Db.commit(id)? }
+    fn rollback(id: u64) fails { sql.Error } { sql.Db.rollback(id)? }
+}
+@derive(tx.Transactional)
+fn keeps_going() needs { sql.Db, tx.Manager } fails { sql.Error, Boom } {
+    let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()?
+    try { auditing_twice.in_tx()? } catch { Boom {} => (), _ => ? }
+}
+@derive(tx.Transactional)
+fn auditing_twice() needs { sql.Db } fails { sql.Error, Boom } { let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?; fail Boom {} }
+test "sqlite: the commit fails after a nested rollback that failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, UndoFails, tx.CommitSignal.None, tx.sqlite.Join } {
+        sql.exec_script(TABLES)?
+        let r = try { keeps_going.in_tx()?; "ok" } catch { Boom {} => "boom", e => "$e" }
+        assert r == "Error.Transaction"
+        assert n("SELECT count(*) FROM audit")? == 0
+    }
+}

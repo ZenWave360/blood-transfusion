@@ -6,7 +6,7 @@ pub layer Open(_id: u64): tx.Current needs { tx.Manager } {
     fn after_commit(note: tx.Note) fails { sql.Error } { tx.Manager.remember(note)? }
 }
 /// The open transaction of one task. Only this library reads it.
-pub struct Frame { priv job: u64, priv root: u64, priv read_only: bool, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
+pub struct Frame { priv job: u64, priv root: u64, priv read_only: bool, priv broken: bool, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
 priv struct Save { handle: u64, seq: u64, notes: u64, read_only: bool }
 pub fn no_frames() -> std.sync.Mutex<Vec<Frame>> { std.sync.Mutex.new<Vec<Frame>>([]) }
 
@@ -84,19 +84,23 @@ priv fn same(bs: [u8], a: u64, b: u64, upper: str) -> bool {
     for i in 0..w.len() { if (bs[a + i] & 0xDFu8) != w[i] { return false } }
     true
 }
-/// Where a call must run: `Auto` means the open transaction of this task, if any.
-pub fn joined(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> sql.TxScope {
-    frames.with(|mut all: Vec<Frame>| -> sql.TxScope {
-        match scope {
-            .Auto => match mine(all) { .Some(i) => .In(all[i].root), .None => .Auto }
-            .In(h) => {
-                for f in all { for s in f.saves { if s.handle == h { return .In(f.root) } } }
-                .In(h)
-            }
-        }
+/// Where a call must run: `Auto` means the open transaction of this task, if any. Fails when that transaction is broken.
+pub fn joined(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> sql.TxScope fails { sql.Error } {
+    let at = frames.with(|mut all: Vec<Frame>| -> Option<(u64, bool)> {
+        let found: Option<u64> = match scope { .Auto => mine(all), .In(h) => owner(all, h) }
+        match found { .Some(i) => .Some((all[i].root, all[i].broken)), .None => .None }
     })
+    match at {
+        .Some(f) => { if f.1 { fail sql.Error.Transaction }; .In(f.0) }
+        .None => scope
+    }
 }
-pub fn joined_id(frames: std.sync.Mutex<Vec<Frame>>, id: u64) -> u64 { if joined(frames, .In(id)) is .In(root) { root } else { id } }
+pub fn joined_id(frames: std.sync.Mutex<Vec<Frame>>, id: u64) -> u64 fails { sql.Error } { if joined(frames, .In(id))? is .In(root) { root } else { id } }
+/// The database may still hold writes that should have been undone, so nothing of this transaction can be kept.
+/// From here on every call in it fails, and only its rollback is left.
+priv fn break_it(frames: std.sync.Mutex<Vec<Frame>>, root: u64) {
+    frames.with(|mut all: Vec<Frame>| -> () { if owner(all, root) is .Some(i) { all[i].broken = true } })
+}
 pub fn in_transaction(frames: std.sync.Mutex<Vec<Frame>>) -> bool { frames.with(|mut all: Vec<Frame>| -> bool { mine(all) is .Some(_) }) }
 
 /// Opens a transaction, or a savepoint when this task already has one.
@@ -108,6 +112,7 @@ pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 n
             .None => (0, 0)
         }
     })
+    let _ = joined(frames, .Auto)?
     let reads = mode is .ReadOnly
     // A function that writes must not start at all here, even if it would only publish.
     if mode is .Immediate && read_only(frames, .Auto) { fail sql.Error.Transaction }
@@ -118,13 +123,13 @@ pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 n
             errdefer { let _ = (try sql.Db.rollback(root)).ok() }
             let _ = sql.Db.run(.In(root), .Exec, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", [], 0)?
         }
-        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, read_only: reads, next: 1000000, saves: [], notes: [] }) })
+        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, read_only: reads, broken: false, next: 1000000, saves: [], notes: [] }) })
         root
     } else {
         sql.Db.run_savepoint(open.0, .Save, open.1)?
         // PostgreSQL lifts this by itself when the savepoint ends.
         if reads && sql.Db.dialect() is .Postgres {
-            errdefer { let _ = (try sql.Db.run_savepoint(open.0, .Rollback, open.1)).ok() }
+            errdefer { if (try sql.Db.run_savepoint(open.0, .Rollback, open.1)).is_err() { break_it(frames, open.0) } }
             let _ = sql.Db.run(.In(open.0), .Exec, "SET LOCAL transaction_read_only = on", [], 0)?
         }
         // The high bit keeps it apart from the database's own ids, which SQLite counts from 1.
@@ -136,6 +141,7 @@ pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 n
     }
 }
 pub fn join_commit(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db, tx.CommitSignal } fails { sql.Error } {
+    let _ = joined(frames, .In(id))?
     match frames.with(|mut all: Vec<Frame>| -> Option<(u64, u64)> { top_save(all, id) }) {
         .Some(s) => {
             sql.Db.run_savepoint(s.0, .Release, s.1)?
@@ -150,12 +156,13 @@ pub fn join_commit(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db, 
         }
     }
 }
-/// The frame goes first: a rollback that fails must not leave it behind.
+/// The frame goes first: a rollback that fails must not leave it behind. When a nested one fails, the whole transaction is broken.
 pub fn join_rollback(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db } fails { sql.Error } {
     match frames.with(|mut all: Vec<Frame>| -> Option<(u64, u64)> { top_save(all, id) }) {
         .Some(s) => {
             frames.with(|mut all: Vec<Frame>| -> () { let _ = pop_save(mut all, id, true) })
-            sql.Db.run_savepoint(s.0, .Rollback, s.1)?
+            errdefer { break_it(frames, s.0) }
+            sql.Db.run_savepoint(joined_id(frames, s.0)?, .Rollback, s.1)?
             sql.Db.run_savepoint(s.0, .Release, s.1)?
         }
         .None => {
@@ -166,7 +173,7 @@ pub fn join_rollback(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db
 }
 pub fn join_remember(frames: std.sync.Mutex<Vec<Frame>>, note: tx.Note) fails { sql.Error } {
     let ok = frames.with(|mut all: Vec<Frame>| -> bool {
-        match mine(all) { .Some(i) => { all[i].notes.push(note.clone()); true }, .None => false }
+        match mine(all) { .Some(i) => { if !all[i].broken { all[i].notes.push(note.clone()) }; !all[i].broken }, .None => false }
     })
     if !ok { fail sql.Error.Transaction }
 }

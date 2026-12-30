@@ -13,13 +13,13 @@ pub layer Open(config: sql.pg.PoolConfig): sql.Db, tx.Manager needs { tx.CommitS
             for p in params { ps.push(p.clone()) }
             return reading(pool, [sql.BatchOp { kind, sql: s.clone(), params: ps, stmt_id }])?[0].clone()
         }
-        provide { sql.pg.Pooled(pool) } { sql.Db.run(tx.internal.joined(frames, scope), kind, s, params, stmt_id)? }
+        provide { sql.pg.Pooled(pool) } { sql.Db.run(tx.internal.joined(frames, scope)?, kind, s, params, stmt_id)? }
     }
     fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
         if tx.internal.outside(frames, scope) { return reading(pool, ops)? }
-        provide { sql.pg.Pooled(pool) } { sql.Db.run_batch(tx.internal.joined(frames, scope), ops)? }
+        provide { sql.pg.Pooled(pool) } { sql.Db.run_batch(tx.internal.joined(frames, scope)?, ops)? }
     }
-    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { provide { sql.pg.Pooled(pool) } { sql.Db.run_savepoint(tx.internal.joined_id(frames, id), op, seq)? } }
+    fn run_savepoint(id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { provide { sql.pg.Pooled(pool) } { sql.Db.run_savepoint(tx.internal.joined_id(frames, id)?, op, seq)? } }
     fn exec_script(s: str) fails { sql.Error } { if tx.internal.in_transaction(frames) { fail sql.Error.Usage }; provide { sql.pg.Pooled(pool) } { sql.Db.exec_script(s)? } }
     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { provide { sql.pg.Pooled(pool) } { tx.internal.join_begin(frames, mode)? } }
     fn commit(id: u64) fails { sql.Error } { provide { sql.pg.Pooled(pool) } { tx.internal.join_commit(frames, id)? } }

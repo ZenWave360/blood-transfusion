@@ -59,6 +59,8 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error } {
         "an answer from outside is published" => answering()?
         "retrying an abandoned publication" => second_chance()?
         "retrying while delivering" => second_chance_now()?
+        "a nested rollback that fails" => not_undone()?
+        "a caught conflict" => conflicts()?
         _ => "no such scenario"
     }
 }
@@ -117,6 +119,8 @@ pub fn expected(name: str) -> str {
         "an answer from outside is published" => "ask=COMPLETED/1x3,COMPLETED/2x2 book=2 tag_answer=COMPLETED/1x2 ask_again=COMPLETED/1x2 asked=7"
         "retrying an abandoned publication" => "abandoned=1 ABANDONED:library_tests.Boom/2 undone=true/1 retried=true again=false missing=false abandoned=0 RESUBMITTED/0 | tries=2 after=COMPLETED:library_tests.Boom attempts=2 tries=4 same_event=true others=2"
         "retrying while delivering" => "COMPLETED attempts=1 tries=2"
+        "a nested rollback that fails" => "caught=boom write=sql Error.Transaction read=sql Error.Transaction publish=sql Error.Transaction nested=sql Error.Transaction note=no commit=sql Error.Transaction orders=0 audit=0 notes= left=0 $USABLE"
+        "a caught conflict" => "boom orders=0 stock=100 audit=0 publications=0"
         _ => "?"
     }
 }
@@ -683,4 +687,42 @@ fn second_chance_now() -> str needs { Env } fails { sql.Error } {
     } }?
     let end = shaken()?
     "${end.status} attempts=${end.completion_attempts} tries=${tries()}"
+}
+
+// A nested transaction that cannot be undone.
+
+/// Destroys its own savepoint, so its rollback fails and its write is still in the outer transaction.
+@derive(tx.Transactional)
+fn not_undoable(root: u64) needs { sql.Db } fails { sql.Error, Boom } {
+    let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?
+    sql.Db.run_savepoint(root, .Release, 1000001)?
+    fail Boom {}
+}
+/// The use case catches the error and goes on. Nothing it does after that may work, and nothing may stay.
+fn not_undone() -> str needs { Env } fails { sql.Error } {
+    let root = sql.Db.begin(.Immediate)?
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    let caught = try { not_undoable.in_tx(root)?; "ok" } catch { Boom {} => "boom", e => "sql $e" }
+    let write = try { let _ = sql"INSERT INTO audit(id) VALUES(3)".exec()?; "wrote" } catch { e => "sql $e" }
+    let read = ask_now("SELECT count(*) FROM audit")
+    let publish = try { provide { tx.internal.Open(root) } { events.publish(Tagged { tag: "x" })? }; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "sql $e" }
+    let nested = placing(3, 1, false)
+    let note = noted()
+    let commit = try { sql.Db.commit(root)?; "ok" } catch { e => "sql $e" }
+    sql.Db.rollback(root)?
+    "caught=$caught write=$write read=$read publish=$publish nested=$nested note=$note commit=$commit orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} notes=${Notes.all()} ${left()} ${usable()}"
+}
+
+/// SQLite can end a transaction by itself, with `OR ROLLBACK`. A write after that must not go through on its own.
+@derive(tx.Transactional)
+fn conflicting() needs { sql.Db } fails { sql.Error, Boom } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    let again = if sql.Db.dialect() is .Sqlite { "INSERT OR ROLLBACK INTO orders(id, qty) VALUES(1, 1)" } else { "INSERT INTO orders(id, qty) VALUES(1, 1)" }
+    try { let _ = sql.Db.run(.Auto, .Exec, again, [], 0)? } catch { _ => () }
+    try { let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()? } catch { _ => () }
+    fail Boom {}
+}
+fn conflicts() -> str needs { Env } fails { sql.Error } {
+    let r = try { conflicting.in_tx()?; "ok" } catch { Boom {} => "boom", e => "sql $e" }
+    "$r ${state()?}"
 }

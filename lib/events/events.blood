@@ -33,6 +33,8 @@ pub struct Worker { priv id: u64 }
 
 /// Needing `tx.Current`, which only `in_tx` provides, is what rejects publishing outside a transaction.
 pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } {
+    // Fails if this transaction can no longer commit. Not every event writes a row, so the database would not say it.
+    tx.Current.after_commit(tx.Note { topic: "", id: 0, data: "" })?
     let probe: Option<E> = .None
     Publisher.publish_envelope(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?
 }

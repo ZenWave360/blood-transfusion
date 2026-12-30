@@ -220,3 +220,7 @@ test "pg: an answer from outside is published" { provide { std.sys.Host, std.tas
 test "pg: retrying an abandoned publication" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retrying an abandoned publication", "transfusion_test_retrying_an_abandoned_publication", "")? == expected("retrying an abandoned publication") } }
 @tag("postgres")
 test "pg: retrying while delivering" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retrying while delivering", "transfusion_test_retrying_while_delivering", "")? == expected("retrying while delivering") } }
+@tag("postgres")
+test "pg: a nested rollback that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a nested rollback that fails", "transfusion_test_a_nested_rollback_that_fails", "")? == expected("a nested rollback that fails") } }
+@tag("postgres")
+test "pg: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught conflict", "transfusion_test_a_caught_conflict", "")? == expected("a caught conflict") } }

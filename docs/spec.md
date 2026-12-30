@@ -186,6 +186,7 @@ Recovery path, on startup and at a low configurable frequency, enabled by defaul
 
 - Success commits. Any typed error that leaves the function rolls back and reaches the caller unchanged.
 - A nested transaction is a savepoint. If its error propagates, everything rolls back. If the caller catches it, only the nested work is undone.
+- If the nested work cannot be undone, because its rollback fails, the whole transaction is invalid. Every later call in it fails with `sql.Error.Transaction`: reads, writes, publishing and the commit. Everything rolls back, and no after-commit signal is sent.
 - Nothing is durable until the outermost commit.
 - `tx` offers a generic after-commit signal. It fires once after the outermost commit, never after a rollback, and never before the commit is visible to another connection.
 - Publishing an event outside a transaction does not compile.
@@ -219,6 +220,7 @@ Every criterion that touches the database must pass on SQLite and on PostgreSQL.
 
 - [x] With `in_tx`, a synchronous listener failure rolls back the use case's writes, the listener's writes and the publication rows.
 - [x] With `in_tx`, an `AfterCommit` listener does not run before the commit, and never runs after a rollback.
+- [x] When a nested rollback fails, nothing of the whole transaction is committed.
 - [x] An `Independent` listener runs whether the transaction commits or rolls back.
 - [x] One `in_tx` inside another: a caught inner error keeps the outer work, and an outer error undoes the inner work.
 - [ ] Two modules listen to the same event without knowing each other.
