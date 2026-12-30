@@ -6,6 +6,7 @@ Prototipo comprobado con Blood 0.0.25, SQLite y PostgreSQL 16.3, en Linux x86-64
 blood pkg lock && blood check
 blood test --skip-tag postgres    # sin servidor
 ./test_pg.sh                      # arranca un PostgreSQL temporal en Docker
+sh crash_tests/run.sh             # mata procesos de verdad; con TRANSFUSION_PG_URL, también en PostgreSQL
 ./tests/refused.sh                # usos incorrectos que no deben compilar
 blood run app.main
 ```
@@ -92,10 +93,28 @@ El deriver lee la firma (evento, `needs`, `fails`) y genera la capa `send_confir
 | Derive | Cuándo se ejecuta | Si falla |
 |---|---|---|
 | `events.InTransaction` | dentro de la transacción, el publicador espera | rollback |
-| `events.AfterCommit` | en el worker, tras el commit | estado `error` |
+| `events.AfterCommit` | en el worker, tras el commit, en su propia transacción | se reintenta |
+| `events.AfterCommitWithoutTx` | igual, pero sin transacción abierta, para llamadas externas lentas | se reintenta |
 | `events.Independent` | en el worker, haya commit o rollback | se registra en `std.Log`, sin estado guardado |
 
 **Los fallos de un listener `Independent` se pierden si la aplicación no provee una capa de `std.Log`.** Un `main` que solo declara `needs { std.Log }` compila y usa una capa que lo descarta todo.
+
+### Entrega duradera
+
+Cada evento guarda una fila por listener `AfterCommit`, en la misma transacción que lo publica. Tras el commit, el worker la reserva, ejecuta el listener y la marca `COMPLETED` en la transacción del listener.
+
+- **Si falla**, se reintenta a los 10 s, 20 s, 40 s... hasta 10 intentos. Después queda `ABANDONED` y se registra como error.
+- **Si el proceso muere**, la fila se entrega al arrancar de nuevo, o en otra instancia. Si murió dentro del listener, hay que esperar a que venza su reserva, de 5 minutos.
+- **La entrega es al menos una vez.** Para que una llamada externa no se repita, el listener puede usar `events.Delivery.event_id()` como clave de idempotencia:
+
+```blood
+@derive(events.AfterCommitWithoutTx)
+pub fn charge(e: orders.OrderPlaced) needs { Payments, events.Delivery } fails { PaymentError } {
+    Payments.charge(e.id, key: events.Delivery.event_id())?
+}
+```
+
+Los tiempos se cambian con el primer argumento de `with_delivery`, por ejemplo `events.with_delivery(.{ max_attempts: 5, delete_completed_after: .Some(std.time.seconds(604800)) }) { worker => ... }`. Por defecto las filas `COMPLETED` no se borran. Todos los valores y sus razones están en la [especificación](docs/spec.md).
 
 ## Alternativa C: un servicio de listeners por módulo (sin comprobar)
 
@@ -106,7 +125,7 @@ Sería el estilo de `@derive(http.Api)`: un `service` con una operación por lis
 | | |
 |---|---|
 | Blood hoy | `needs`/`fails`, capas encadenadas, `bundle`, `@derive` sobre funciones que genera capas, `sql.tx_write`, `sql.InTx`, `std.tasks` |
-| Librería (`lib/`, unas 780 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
+| Librería (`lib/`, unas 1100 líneas) | los tres derives, el publicador, la tabla de publicaciones, la entrega y los estados |
 | Herramienta externa | registro automático: `gen_listeners.sh` escribe un bundle por módulo |
 | Cambio en el compilador | que un deriver enumere los listeners de todo el programa: solo ve su propio destino y lo que este alcanza |
 
@@ -163,10 +182,12 @@ Si el error aparece en un listener `Independent`, llega al log como `independent
 
 - **Un listener que no está en el bundle no se ejecuta y nadie avisa.** Ni `blood check` ni `blood lint` lo detectan. `gen_listeners.sh` lo cubre.
 - **Un `trap` no es un error capturable.** Un índice fuera de rango en un listener cierra el proceso con código 101.
+- **Un listener más lento que su reserva no termina nunca:** su trabajo se deshace y acaba abandonado. Para esos casos, sube `lease`.
+- **Un listener `AfterCommitWithoutTx` no puede publicar**, tampoco a través de una función `in_tx`.
 - **Entrega al menos una vez.** El trabajo del listener y su cambio de estado van en la misma transacción, pero un efecto externo puede repetirse.
 - **Una tarea hija no se une a la transacción.** Si abre su propio `in_tx`, hace commit por su cuenta. Puede no ver los cambios aún sin confirmar.
 - **`exec_script` no se comprueba** fuera de una transacción.
-- **Sin hacer:** varios workers, reintentos y recuperación. El nombre del tipo del evento queda guardado, así que renombrarlo rompe las filas pendientes.
+- **El nombre del tipo del evento queda guardado**, así que renombrarlo rompe las filas pendientes.
 
 ## Licencia
 

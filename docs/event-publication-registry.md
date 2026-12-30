@@ -223,9 +223,13 @@ flowchart TD
 - At-least-once delivery semantics.
 - Idempotency for external side effects.
 
-### Open Question
+### As Implemented
 
-How does a listener read `event_id` for idempotency? Candidate: an `events.Delivery` service in its `needs`. Not verified in Blood 0.0.25.
+- A listener reads `event_id` and the attempt number from the service `events.Delivery`, in its `needs`.
+- The last failed attempt sets `ABANDONED` directly, in the transaction that records the failure.
+- At startup, `PUBLISHED` and `RESUBMITTED` rows are claimed at once, without waiting to become stale.
+- A listener outside a transaction completes in a transaction of its own, after it.
+- On SQLite, identifiers are text and times are UTC milliseconds.
 
 ### Verification Contract
 
