@@ -1,0 +1,18 @@
+/// Migrations on PostgreSQL when several instances start at the same time.
+namespace tx.pg
+
+/// `sql.migrate`, one process at a time: the others wait, and then find the work done. Returns how many it applied.
+/// All the migrations of one call are one transaction: if one fails, none of them stays. So a statement that PostgreSQL does not
+/// accept in a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be here.
+/// `lock` is the key of an advisory lock of the database. Change it only if the application uses the same key for something else.
+/// On another database it fails with `sql.Error.Usage`.
+pub fn migrate(migrations: [sql.Migration], lock: i64 = 7236837482) -> u64 needs { sql.Db, tx.Manager } fails { sql.Error } {
+    if !(sql.Db.dialect() is .Postgres) { fail sql.Error.Usage }
+    migrate_alone.in_tx(migrations, lock)?
+}
+@derive(tx.Transactional)
+priv fn migrate_alone(migrations: [sql.Migration], lock: i64) -> u64 needs { sql.Db, tx.Current } fails { sql.Error } {
+    // The transaction holds it, so it also ends when the process dies.
+    let _ = sql"SELECT 1::bigint FROM pg_advisory_xact_lock($lock)".scalar<i64>()?
+    sql.migrate(migrations)?
+}

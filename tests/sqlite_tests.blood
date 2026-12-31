@@ -146,3 +146,9 @@ test "sqlite: trying to publish" { provide { std.sys.Host, std.tasks.PoolTasks }
 test "sqlite: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("an error that commits")? == expected("an error that commits") } }
 test "sqlite: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("testing an application")? == expected("testing an application") } }
 test "sqlite: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a caught listener failure")? == expected("a caught listener failure") } }
+test "sqlite: the migrations of PostgreSQL are refused" {
+    provide { std.sys.Host, sql.sqlite.Memory, tx.CommitSignal.None, tx.sqlite.Join } {
+        let r = try { let _ = tx.pg.migrate([sql.Migration { version: 1, name: "one", up: "CREATE TABLE one(id BIGINT)" }])?; "ok" } catch { sql.Error.Usage => "usage", _ => "other" }
+        assert r == "usage"
+    }
+}

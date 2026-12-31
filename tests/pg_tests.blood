@@ -271,6 +271,33 @@ test "pg: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks }
 test "pg: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("testing an application", "transfusion_test_testing_an_application", "")? == expected("testing an application") } }
 @tag("postgres")
 test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
+const STEPS: [sql.Migration; 2] = [sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG }, sql.Migration { version: 2, name: "slow", up: "CREATE TABLE kept(id BIGINT NOT NULL); INSERT INTO kept SELECT 1 FROM pg_sleep(0.3)" }]
+/// Starts the application, on a connection of its own.
+fn instance(bad: bool) -> str needs { sql.Db, tx.Manager } {
+    let steps: Vec<sql.Migration> = []
+    for m in STEPS { steps.push(m.clone()) }
+    if bad { steps.push(sql.Migration { version: 3, name: "bad", up: "CREATE TABLE half(id BIGINT); INSERT INTO nowhere VALUES(1)" }) }
+    try { "${tx.pg.migrate(steps)?}" } catch { _ => "failed" }
+}
+/// The first call fails at its last migration and leaves nothing. Then four instances start together: one applies them all.
+fn migrating(db: str) -> str needs { Net } fails { sql.Error } {
+    new_db(db)?
+    provide { tx.CommitSignal.None, tx.pg.Open(tx.pg.config(server(db))?) } {
+        let bad = instance(true)
+        let left = n("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")?
+        let got: Vec<str> = scope {
+            let a = fork { instance(false) }
+            let b = fork { instance(false) }
+            let c = fork { instance(false) }
+            let d = instance(false)
+            [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move c), d]
+        }
+        got.sort()
+        "bad=$bad left=$left together=${got[0]}${got[1]}${got[2]}${got[3]} kept=${n("SELECT count(*) FROM kept")?} again=${instance(false)}"
+    }
+}
+@tag("postgres")
+test "pg: several instances migrate at the same time" { provide { std.sys.Host, std.tasks.PoolTasks } { assert migrating("transfusion_test_migrating")? == "bad=failed left=0 together=0002 kept=1 again=0" } }
 /// The server commits, and its answer to COMMIT gets lost with the connection.
 layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
