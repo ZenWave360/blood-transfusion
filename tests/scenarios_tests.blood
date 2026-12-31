@@ -75,6 +75,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "a caught listener failure, one level down" => "${around_it.in_tx()?} orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
         "trying to publish" => trying_to_publish()?
         "an error that commits" => "${kept()?} | ${usable()}"
+        "testing an application" => testing()?
         _ => "no such scenario"
     }
 }
@@ -149,6 +150,7 @@ pub fn expected(name: str) -> str {
         "a caught listener failure, one level down" => "sql Error.Transaction orders=2 audit=0 publications=0"
         "trying to publish" => "accepted=false false true orders=2 audit=1 publications=1 | delivered=1 [told true] FAILED:library_tests.Boom audit=1 publications=1"
         "an error that commits" => "ok: paid 1/1/1 | refused: refused no money 1/1/1 | broken: broken bug 0/0/0 | expired: expired 3 2 c 1/1/1 | late: sql Error.ForeignKeyViolation 0/0/0 | outer fails: refused no money 0/0/0 | outer catches: paid 1/1/1 | $USABLE"
+        "testing an application" => "stored=PUBLISHED/0 1 delivered=1 FAILED/1 library_tests.Boom again=0 | delivered=1 ABANDONED/1 | delivered=2 COMPLETED/1 next=4 COMPLETED/1 nobody=0"
         _ => "?"
     }
 }
@@ -1010,6 +1012,23 @@ fn kept() -> str needs { Env } fails { sql.Error } {
     }
     out
 }
+/// Only with what an application can use.
+fn testing() -> str needs { Env } fails { sql.Error } {
+    provide { events.Publisher.WithoutDelivery } {
+        let _ = placing(13, 1, false)
+        let out = "stored=${listed("library_tests.ship")?}"
+        out.push(" ${events.testing.publications("library_tests.ship")?.len()} delivered=${events.testing.deliver_pending()?} ${listed("library_tests.ship")?} ${events.testing.publications("library_tests.ship")?[0].last_error ?? ""} again=${events.testing.deliver_pending()?}")
+        sql.exec_script("DELETE FROM event_publication; DELETE FROM orders")?
+        let _ = placing(13, 1, false)
+        out.push(" | delivered=${events.testing.deliver_pending(.{ max_attempts: 1 })?} ${listed("library_tests.ship")?}")
+        sql.exec_script("DELETE FROM event_publication; DELETE FROM orders")?
+        let _ = placing(1, 1, false)
+        let _ = placing(2, 1, false)
+        out.push(" | delivered=${events.testing.deliver_pending()?} ${listed("library_tests.ship")?} next=${events.testing.deliver_pending()?} ${listed("library_tests.count_shipped")?} nobody=${events.testing.publications("nobody")?.len()}")
+        out
+    }
+}
+fn listed(listener: str) -> str needs { sql.Db } fails { sql.Error } { let p = events.testing.publications(listener)?; if p.len() == 0 { "none" } else { "${p[0].status}/${p[0].completion_attempts}" } }
 /// A refused event leaves nothing. Inside a listener the refusal comes later, and fails the listener.
 fn trying_to_publish() -> str needs { Env } fails { sql.Error } {
     let accepted = trying_three.in_tx()?

@@ -181,11 +181,11 @@ priv fn log_abandoned(a: Abandoned) needs { std.Log } {
     std.Log.error("listener ${a.subscriber_id} was abandoned after ${a.completion_attempts} attempts: ${a.last_error ?? "unknown"} (publication ${a.id})")
 }
 
-/// Delivers the waiting publications of this moment and returns how many there were. For tests.
-pub fn deliver_pending() -> u64 needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
+/// Delivers the waiting publications of this moment and returns how many there were. See `events.testing`.
+pub fn deliver_pending(options: events.DeliveryOptions = .{}) -> u64 needs { Listeners, UpperListeners, Bus, sql.Db, tx.Manager, std.Log } fails { sql.Error } {
     let mine = known()
-    let ids = waiting(mine, .{}, 1000)?
-    for id in ids { let _ = deliver(id, mine, .{}, { => false })? }
+    let ids = waiting(mine, options, 1000)?
+    for id in ids { let _ = deliver(id, mine, options, { => false })? }
     ids.len()
 }
 

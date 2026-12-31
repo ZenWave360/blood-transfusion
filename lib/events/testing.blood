@@ -1,0 +1,17 @@
+/// For the tests of an application: what a running `with_delivery` does, when the test says it.
+/// Provide `events.Publisher.WithoutDelivery`, so that nothing else delivers. With an `Independent` listener it also wants a real
+/// `std.Log`: with `std.Log.Null` it refuses the event, because nothing would say that the listener did not run.
+namespace events.testing
+
+/// Delivers the publications that are waiting now, the oldest first, in this task. Returns how many it tried, at most 1000.
+/// What their listeners publish waits for the next call. A listener that fails leaves its publication `FAILED`, or `ABANDONED` without
+/// more attempts, for example with `.{ max_attempts: 1 }`. The next call does not try a `FAILED` one again.
+/// `Independent` listeners do not run.
+pub fn deliver_pending(options: events.DeliveryOptions = .{}) -> u64 needs { events.DeliveryNeeds } fails { sql.Error } {
+    events.internal.deliver_pending(options)?
+}
+
+/// The publications of one listener, the oldest first. Takes its full name, such as `notify.send_confirmation`.
+pub fn publications(listener: str) -> Vec<events.Publication> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM event_publication WHERE subscriber_id = $listener ORDER BY ${events.internal.oldest_first()}".query_as<events.Publication>()?
+}

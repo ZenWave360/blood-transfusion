@@ -268,6 +268,8 @@ test "pg: trying to publish" { provide { std.sys.Host, std.tasks.PoolTasks } { a
 @tag("postgres")
 test "pg: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an error that commits", "transfusion_test_an_error_that_commits", "")? == expected("an error that commits") } }
 @tag("postgres")
+test "pg: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("testing an application", "transfusion_test_testing_an_application", "")? == expected("testing an application") } }
+@tag("postgres")
 test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
 /// The server commits, and its answer to COMMIT gets lost with the connection.
 layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
