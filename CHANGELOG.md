@@ -12,7 +12,7 @@ From what the first application found. It needs Blood 0.0.25. The table and `eve
 
 ### New
 
-- `events.try_publish` publishes in a savepoint, and returns whether every `InTransaction` listener accepted the event.
+- `events.try_publish` publishes in a savepoint, and returns the `events.ListenerFailed` of an `InTransaction` listener instead of failing with it. Ignoring the answer does not compile.
 - `commit_on`, an option of `tx.Transactional`, for errors that commit and still fail.
 - `events.testing.deliver_pending` and `events.testing.publications`, for the tests of an application.
 - `tx.pg.migrate`, for several instances that start together.

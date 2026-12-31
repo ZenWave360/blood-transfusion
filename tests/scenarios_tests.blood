@@ -148,7 +148,7 @@ pub fn expected(name: str) -> str {
         "a nested rollback that fails, two levels down" => "undone: write=Error.Transaction commit=Error.Transaction left=0 next=1 | kept: write=Error.Transaction commit=Error.Transaction left=0 next=1 | cancelled: write=Error.Transaction commit=Error.Transaction left=0 next=1"
         "a caught listener failure" => "sql Error.Transaction orders=0 audit=0 publications=0 | nested: library_tests.Boom orders=2 audit=0 publications=0 | nested, in SQL: sql.Error.UniqueViolation orders=2 audit=0 publications=0"
         "a caught listener failure, one level down" => "sql Error.Transaction orders=2 audit=0 publications=0"
-        "trying to publish" => "accepted=false false true orders=2 audit=1 publications=1 | delivered=1 [told true] FAILED:library_tests.Boom audit=1 publications=1"
+        "trying to publish" => "refused by library_tests.write_and_fail: library_tests.Boom, broken by library_tests.write_and_fail: sql.Error.UniqueViolation, accepted orders=2 audit=1 publications=1 | delivered=1 [told accepted] FAILED:library_tests.Boom audit=1 publications=1"
         "an error that commits" => "ok: paid 1/1/1 | refused: refused no money 1/1/1 | broken: broken bug 0/0/0 | expired: expired 3 2 c 1/1/1 | late: sql Error.ForeignKeyViolation 0/0/0 | outer fails: refused no money 0/0/0 | outer catches: paid 1/1/1 | $USABLE"
         "testing an application" => "stored=PUBLISHED/0 1 delivered=1 FAILED/1 library_tests.Boom again=0 | delivered=1 ABANDONED/1 | delivered=2 COMPLETED/1 next=4 COMPLETED/1 nobody=0"
         _ => "?"
@@ -1034,8 +1034,8 @@ fn trying_to_publish() -> str needs { Env } fails { sql.Error } {
     let accepted = trying_three.in_tx()?
     let before = "orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
     let done = events.internal.deliver_pending()?
-    let told = if Notes.all().contains("[told true]") { "[told true]" } else { Notes.all() }
-    "accepted=$accepted $before | delivered=$done $told${statuses()?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
+    let told = if Notes.all().contains("[told accepted]") { "[told accepted]" } else { Notes.all() }
+    "$accepted $before | delivered=$done $told${statuses()?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
 }
 
 // A nested rollback that fails, two levels down.

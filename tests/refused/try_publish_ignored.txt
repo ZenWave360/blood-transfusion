@@ -1,0 +1,5 @@
+linear_not_consumed
+namespace library_tests
+/// The answer of `try_publish` is not read.
+@derive(tx.Transactional)
+fn hopes() needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error } { events.try_publish(OrderShipped { id: 1 })?; let _ = n("SELECT 1")? }

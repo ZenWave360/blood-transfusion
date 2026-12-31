@@ -38,13 +38,21 @@ pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails 
     let probe: Option<E> = .None
     publish_now(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?
 }
-/// Publishes, and says whether every `InTransaction` listener accepted the event. If one failed, for any reason, nothing of
-/// this event stays: neither what its listeners wrote nor its publications. The transaction goes on in both cases.
-/// Inside a listener it is always true: what a listener publishes is delivered after it returns, and a refusal then fails the listener.
-pub fn try_publish<E: Event + std.Json>(e: E) -> bool needs { Publisher, tx.Current, tx.Manager, sql.Db } fails { sql.Error } {
+/// Publishes, and returns the failure of an `InTransaction` listener instead of failing with it. After a failure nothing of this
+/// event stays: neither what its listeners wrote nor its publications. The transaction goes on in both cases.
+/// The answer cannot be ignored: `if events.try_publish(e)?.result() is .Err(failure) { ... }`.
+/// Inside a listener there is never a failure here: what a listener publishes is delivered after it returns, and a refusal then
+/// fails the listener.
+pub fn try_publish<E: Event + std.Json>(e: E) -> Tried needs { Publisher, tx.Current, tx.Manager, sql.Db } fails { sql.Error } {
     let probe: Option<E> = .None
-    try { publish_apart.in_tx(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?; true } catch { ListenerFailed { .. } => false, e => fail e }
+    try { publish_apart.in_tx(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?; Tried { outcome: .Ok(()) } } catch {
+        ListenerFailed { listener, error } => Tried { outcome: .Err(ListenerFailed { listener: listener.clone(), error: error.clone() }) }
+        e => fail e
+    }
 }
+/// What `try_publish` returns. It is linear, so code that does not ask for the result does not compile.
+pub linear struct Tried { priv outcome: Result<(), ListenerFailed> }
+pub fn Tried.result(move tried: Tried) -> Result<(), ListenerFailed> { let Tried { outcome } = move tried; move outcome }
 @derive(tx.Transactional)
 priv fn publish_apart(e: internal.Envelope) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } { publish_now(e)? }
 priv fn publish_now(e: internal.Envelope) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } {
@@ -62,7 +70,8 @@ pub service Delivery {
     fn attempt() -> u64
 }
 
-/// A listener that did not finish. `error` names the listener's own error.
+/// A listener that did not finish. `error` names the listener's own error, such as `inventory.OutOfStock`. An error of the database
+/// that the listener did not handle starts with `sql.Error.`.
 @derive(Eq, Show)
 pub struct ListenerFailed { pub listener: str, pub error: str }
 

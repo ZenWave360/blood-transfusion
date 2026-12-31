@@ -251,15 +251,21 @@ pub fn around_it() -> str needs { tx.Current, sql.Db, tx.Manager, events.Publish
     let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
     inner
 }
+fn told(move answer: events.Tried) -> str {
+    match (move answer).result() {
+        .Ok(_) => "accepted"
+        .Err(failure) => if failure.error.starts_with("sql.Error.") { "broken by ${failure.listener}: ${failure.error}" } else { "refused by ${failure.listener}: ${failure.error}" }
+    }
+}
 /// Three events, one refused with an error of its own and one with an error of the database, and work after each one.
 @derive(tx.Transactional)
 pub fn trying_three() -> str needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
-    let own = events.try_publish(HalfDone { in_sql: false })?
-    let database = events.try_publish(HalfDone { in_sql: true })?
-    let good = events.try_publish(Wrapped { id: 7 })?
+    let own = told(events.try_publish(HalfDone { in_sql: false })?)
+    let database = told(events.try_publish(HalfDone { in_sql: true })?)
+    let good = told(events.try_publish(Wrapped { id: 7 })?)
     let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
-    "$own $database $good"
+    "$own, $database, $good"
 }
 /// Its listener tries to publish an event that will be refused.
 @derive(std.Json, events.Event)
@@ -268,7 +274,7 @@ pub struct Wrapped { pub id: i64 }
 pub fn note_wrapped(e: Wrapped) needs { Audit } fails { sql.Error } { Audit.record(e.id)? }
 @derive(events.AfterCommit)
 pub fn unwrap(_e: Wrapped) needs { sql.Db, tx.Current, tx.Manager, events.Publisher, Notes } fails { sql.Error } {
-    Notes.add("told ${events.try_publish(HalfDone { in_sql: false })?}")
+    Notes.add("told ${told(events.try_publish(HalfDone { in_sql: false })?)}")
 }
 
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.

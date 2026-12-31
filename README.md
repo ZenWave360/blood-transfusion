@@ -252,15 +252,19 @@ The listener's derive determines when it runs. The compiler checks the dependenc
 When an `InTransaction` listener fails, the whole transaction rolls back. To go on without it, use `events.try_publish`:
 
 ```blood
-if !events.try_publish(OrderPlaced { id: order.id })? {
-    // The event was refused, and nothing of it stays. The order does.
+if events.try_publish(OrderPlaced { id: order.id })?.result() is .Err(failure) {
+    // Nothing of the event stays. The order does.
+    if failure.error.starts_with("sql.Error.") { fail OrderError.Unavailable }   // a query of the listener is broken
+    if failure.error == "inventory.OutOfStock" { ... }                           // a refusal: the listener's own error
 }
 ```
 
 - **It publishes in a savepoint.** A refused event leaves neither what its listeners wrote nor its publications. The function also needs `tx.Manager` and `sql.Db`.
 - **A `catch` around `events.publish` does not work.** The listener may have written half of its work, so the transaction can only roll back: everything after it fails with `sql.Error.Transaction`, also the commit.
-- **Any failure counts as a refusal,** also an error of the database in a listener. If you need the reason, publish in a nested `in_tx` and catch `events.ListenerFailed`.
-- **Inside a listener it always returns true.** What a listener publishes is delivered after it returns, and a refusal then fails the listener.
+- **The answer cannot be ignored.** Without `.result()` it does not compile, and `let _ =` does not compile either. `.result()` gives a `Result` with the `events.ListenerFailed`.
+- **A refusal and a broken query have different names.** `failure.listener` is the listener that failed, and `failure.error` is the full name of its error, without its fields. When the listener does not handle an error of the database, the name starts with `sql.Error.`, such as `sql.Error.UniqueViolation`. An error of the listener's own has its own name, such as `inventory.OutOfStock`. If the listener turns an error of the database into one of its own, you see that one. The names that start with `events.` are of the library, such as `events.WithoutDelivery`.
+- **An error of the database outside the listeners** is not in the result: `try_publish` itself fails with `sql.Error`.
+- **Inside a listener the result is always `.Ok`.** What a listener publishes is delivered after it returns, and a refusal then fails the listener.
 
 **Retries.** A failed listener waits 10 s, 20 s, 40 s and so on, up to 10 attempts. Then its publication becomes `ABANDONED` and is logged as an error. `events.abandoned()` lists those, and `events.retry_abandoned.in_tx(id)?` tries one again. The first argument of `with_delivery` changes the times:
 

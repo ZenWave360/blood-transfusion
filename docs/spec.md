@@ -142,7 +142,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 | `events.AfterCommitWithoutTx` | as `AfterCommit`, with no transaction open | no | the same |
 | `events.Independent` | in the worker, as soon as it is free | no | logged, no stored status |
 
-- **InTransaction.** The error reaches the publisher, and the innermost open `in_tx` can only roll back, also if the use case catches the error: the listener may have written half of its work. To go on, use `events.try_publish`, which publishes in a savepoint and returns false when a listener fails. A nested `in_tx` with a `catch` does the same and has the error. Blood cannot refuse a `catch` when it compiles.
+- **InTransaction.** The error reaches the publisher, and the innermost open `in_tx` can only roll back, also if the use case catches the error: the listener may have written half of its work. To go on, use `events.try_publish`, which publishes in a savepoint and returns the `events.ListenerFailed`. Its answer is a linear value, so ignoring it does not compile. In `ListenerFailed`, `error` starts with `sql.Error.` when the listener did not handle an error of the database, and otherwise is the name of its own error. A nested `in_tx` with a `catch` does the same and has the error. Blood cannot refuse a `catch` when it compiles.
 - **AfterCommit.** If the transaction rolls back, the listener never receives the event. It is retried in every case, so it must tolerate repetition of its external effects.
 - **AfterCommitWithoutTx.** For slow external calls, which would otherwise keep a transaction open, and on SQLite block every other write. Its status is committed after it. To write or to publish, it calls an `in_tx` function. That work stays if the listener then fails, so the next attempt can publish the same result again, as a new event with its own `event_id`. Put the received `event_id` in the result, so that its listeners can recognise a repetition.
 - **`events.Delivery`** in the `needs` of either of the two gives `event_id()` and `attempt()`. The id is the same for every listener of the event and every attempt. If several listeners call the same external service, combine the id with the operation name to form an idempotency key. In the other modes it does not compile.
@@ -270,7 +270,7 @@ Known limits:
 
 The rest has its own tests:
 - **`crash_tests/run.sh`** kills processes with SIGKILL after the commit, during a listener, after its work, after an external call, and before and after the `in_tx` that publishes the answer. It also lets a listener trap until it is abandoned. On PostgreSQL, two processes compete for 300 rows, and one of them is killed.
-- **`tests/refused.sh`** checks that eighteen wrong uses do not compile, for the expected reason.
+- **`tests/refused.sh`** checks that twenty wrong uses do not compile, for the expected reason.
 - **`tests/check_listeners.sh`** tests `check_listeners.sh` and its version, on copies of the example with and without mistakes.
 - **`examples/shop`** has two modules that listen to the same event, and neither depends on the other. Adding a listener changes only its own module.
 - After every exit (commit, rollback, typed error, database error, failed commit, cancellation, timeout, lost connection) the task has forgotten its transaction.
