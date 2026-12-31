@@ -1,6 +1,6 @@
 # Transfusion: specification
 
-This is how v0.1 behaves, and why. It is checked with Blood 0.0.25, SQLite on disk and PostgreSQL 16.3. For a first look, read the [README](../README.md).
+This is how v0.2 behaves, and why. It is checked with Blood 0.0.25, SQLite on disk and PostgreSQL 16.3. For a first look, read the [README](../README.md).
 
 The full design of the publication log is in [event-publication-registry.md](event-publication-registry.md).
 
@@ -59,7 +59,9 @@ pub fn place(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql
 place.in_tx(1)?
 ```
 
-Only this `in_tx` provides `tx.Current`, and `events.publish` needs it.
+Only this `in_tx` provides `tx.Current`, and `events.publish` needs it. The derive refuses a transactional function without `tx.Current` in its `needs`, so forgetting `.in_tx` outside a transaction does not compile. `tx.ReadOnly` cannot have it: there, forgetting `.in_tx` compiles, and the reads do not share a snapshot.
+
+An option on one parameter chooses errors that commit: `fn pay(@tx.Transactional(commit_on: "PaymentError.Refused") id: i64)`. `in_tx` commits and fails with the same error.
 
 A function that only reads can ask for one consistent snapshot:
 
@@ -95,7 +97,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 }
 ```
 
-`MyLog` is any `std.Log` layer. `events.Live` is everything else the library needs. `events.DeliveryNeeds` is what a function that calls `with_delivery` needs. It must be a function: Blood does not accept that call directly inside the `provide`.
+`MyLog` is any `std.Log` layer. `events.log.Stderr` is a simple one. `events.Live` is everything else the library needs. `events.DeliveryNeeds` is what a function that calls `with_delivery` needs. It must be a function: Blood does not accept that call directly inside the `provide`.
 
 | If you forget | Result |
 |---|---|
@@ -127,6 +129,10 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 
 **`events.Publisher.WithoutDelivery`** is the opt-out, for tests and for processes that only publish. It replaces `with_delivery`. `AfterCommit` publications are stored, and another process must deliver them. Each `Independent` listener that does not run is logged as an error. If nothing receives the log, publishing fails with `events.WithoutDelivery` and the transaction rolls back.
 
+**`events.testing`** is for the tests of an application, with `Publisher.WithoutDelivery`. `deliver_pending()` delivers what is waiting now, and `publications(listener)` reads the rows of one listener.
+
+**`tx.pg.migrate`** is `sql.migrate` for several instances that start together. It takes an advisory lock of the database, and all the migrations of a call are one transaction.
+
 ## 4. Listener modes
 
 | Derive | Runs | Publisher waits | On failure |
@@ -136,7 +142,7 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 | `events.AfterCommitWithoutTx` | as `AfterCommit`, with no transaction open | no | the same |
 | `events.Independent` | in the worker, as soon as it is free | no | logged, no stored status |
 
-- **InTransaction.** The error reaches the publisher. If it leaves the transactional function, the transaction rolls back. If the use case catches it and continues, the listener's earlier writes stay. To undo only those writes, publish inside a nested `in_tx` and catch its error. On PostgreSQL, a failed SQL statement blocks the transaction until it rolls back to a savepoint.
+- **InTransaction.** The error reaches the publisher, and the innermost open `in_tx` can only roll back, also if the use case catches the error: the listener may have written half of its work. To go on, use `events.try_publish`, which publishes in a savepoint and returns false when a listener fails. A nested `in_tx` with a `catch` does the same and has the error. Blood cannot refuse a `catch` when it compiles.
 - **AfterCommit.** If the transaction rolls back, the listener never receives the event. It is retried in every case, so it must tolerate repetition of its external effects.
 - **AfterCommitWithoutTx.** For slow external calls, which would otherwise keep a transaction open, and on SQLite block every other write. Its status is committed after it. To write or to publish, it calls an `in_tx` function. That work stays if the listener then fails, so the next attempt can publish the same result again, as a new event with its own `event_id`. Put the received `event_id` in the result, so that its listeners can recognise a repetition.
 - **`events.Delivery`** in the `needs` of either of the two gives `event_id()` and `attempt()`. The id is the same for every listener of the event and every attempt. If several listeners call the same external service, combine the id with the operation name to form an idempotency key. In the other modes it does not compile.
@@ -174,7 +180,7 @@ Normal path, using in-memory notifications after commit:
 - The worker blocks on the queue and claims each row by id. If the claim fails, it does nothing.
 - A full queue does not block or fail a transaction that already committed. The worker then searches the table, as it does at the start and after a database error.
 
-Retention of `COMPLETED` rows is configurable: keep them, or delete them after a given age. Archiving is out of scope for v0.1.
+Retention of `COMPLETED` rows is configurable: keep them, or delete them after a given age. Archiving is out of scope.
 
 Recovery path, on startup and every 60 seconds by default. It can run sooner when a retry or lease is due, or later if the worker is busy:
 - At the start, every `PUBLISHED` and `RESUBMITTED` row, whatever its age.
@@ -191,8 +197,10 @@ Recovery path, on startup and every 60 seconds by default. It can run sooner whe
 
 ## 6. Transaction semantics
 
-- Success commits. Any typed error that leaves the function rolls back and reaches the caller unchanged.
+- Success commits. Any typed error that leaves the function rolls back and reaches the caller unchanged. The errors of `commit_on` commit first. If that commit fails, the caller gets its error instead.
 - A nested transaction is a savepoint. If its error propagates, everything rolls back. If the caller catches it, only the nested work is undone.
+- `commit_on` in a nested function releases its savepoint. The outer transaction still decides: if the error leaves it, everything rolls back.
+- `tx.Current.rollback_only()` leaves the innermost open level with one way out. Every later call in it fails with `sql.Error.Transaction`, and its commit too. When it rolls back, the levels around it can go on. A failed `events.publish` calls it.
 - If the nested work cannot be undone, because its rollback fails, at any level, the whole transaction is invalid. Every later call in it fails with `sql.Error.Transaction`: reads, writes, publishing and the commit. Everything rolls back, and no after-commit signal is sent.
 - Nothing is durable until the outermost commit.
 - **A connection lost during `COMMIT` leaves the result unknown.** On PostgreSQL, `in_tx` then fails with `sql.Error.Connection`, but the transaction may be committed. In that case its events are delivered after a restart, or when they become stale. Repeating the operation can duplicate it, with its events. Make it safe to repeat, for example with a unique key chosen by the caller, or check first.
@@ -228,7 +236,9 @@ Known limits:
 `tests/` checks this, and each transition of section 5, on SQLite and on PostgreSQL:
 
 - With `in_tx`, a synchronous listener failure that leaves the transactional function rolls back the use case's writes, the listener's writes and the publication rows.
-- When the use case catches that failure, the listener's earlier writes stay. Published inside a nested `in_tx`, they are undone.
+- When the use case catches that failure, its transaction cannot commit. With `events.try_publish`, or a nested `in_tx`, only the event is undone, also when the failure came from the database.
+- An error of `commit_on` keeps the writes and the events, and sends the after-commit signal once. An outer transaction that fails still undoes them.
+- Several instances that call `tx.pg.migrate` at the same time apply each migration once.
 - With `in_tx`, an `AfterCommit` listener does not run before the commit, and never runs after a rollback.
 - When a nested rollback fails, nothing of the whole transaction is committed.
 - An `Independent` listener runs whether the transaction commits or rolls back.
@@ -260,11 +270,11 @@ Known limits:
 
 The rest has its own tests:
 - **`crash_tests/run.sh`** kills processes with SIGKILL after the commit, during a listener, after its work, after an external call, and before and after the `in_tx` that publishes the answer. It also lets a listener trap until it is abandoned. On PostgreSQL, two processes compete for 300 rows, and one of them is killed.
-- **`tests/refused.sh`** checks that ten wrong uses do not compile, for the expected reason.
-- **`tests/check_listeners.sh`** tests `check_listeners.sh`, on copies of the example with and without mistakes.
+- **`tests/refused.sh`** checks that eighteen wrong uses do not compile, for the expected reason.
+- **`tests/check_listeners.sh`** tests `check_listeners.sh` and its version, on copies of the example with and without mistakes.
 - **`examples/shop`** has two modules that listen to the same event, and neither depends on the other. Adding a listener changes only its own module.
 - After every exit (commit, rollback, typed error, database error, failed commit, cancellation, timeout, lost connection) the task has forgotten its transaction.
-- Checked by hand: the two projects of the README, each one from an empty directory, with the packages from Git.
+- Checked by hand: the projects of the README, each one from an empty directory, with the packages from Git.
 
 ## 8. How it works, and limits of Blood 0.0.25
 
@@ -279,6 +289,7 @@ The rest has its own tests:
 - A task cannot be recognised as the child of another: `fork` cannot be intercepted, and a scope's token cannot be stored in a layer.
 - Generic services, `dyn` traits and stored functions with `needs` are rejected. A classic map from type to handlers cannot be written.
 - A deriver sees its target and what the target reaches, not the whole program.
+- A derive does not see the members of a bundle, so it refuses one in `needs`. An option goes on a parameter, a field or a variant, never on a function, and its value cannot be a list. That is why `commit_on` is a text on a parameter, and a function without parameters cannot have it.
 - `provide` inside a `quote` is not built yet. `lib/tx/tx.blood` builds those nodes by hand.
 - A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
 - The event and listener names are stored. After renaming either, or changing the event type of a listener, its unfinished rows are left untouched and reported. Finish them first, or update the table.

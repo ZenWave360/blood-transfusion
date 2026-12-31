@@ -2,7 +2,7 @@
 
 Transactions and a durable event bus for modular monoliths in [Blood](https://github.com/anomalyco/blood), on SQLite and PostgreSQL. Inspired by the [Spring Modulith event publication registry](https://docs.spring.io/spring-modulith/reference/events.html).
 
-> **This is v0.1, and Blood itself is pre-alpha.** It is checked with Blood 0.0.25 only. A new version of Blood can break it, and the API can change. Do not trust it with data that you cannot lose.
+> **This is v0.2, and Blood itself is pre-alpha.** It is checked with Blood 0.0.25 only. A new version of Blood can break it, and the API can change. Do not trust it with data that you cannot lose.
 
 ## The problem
 
@@ -48,8 +48,9 @@ Package {
     entry: "shop.main"
     toolchain: "0.0.25"
     deps: [
-        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/tx" }, caps: [.Clock] }
-        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "events.log", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/events_log" }, caps: [.Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
@@ -79,14 +80,6 @@ fn place(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Err
 @derive(events.AfterCommit)
 pub fn confirm(e: OrderPlaced) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("order ${e.id} confirmed") }
 
-/// Prints warnings and errors. Without a log, the failures of the library would be silent.
-layer Log: std.Log needs { std.sys.Stdio } {
-    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Warn.severity() }
-    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { std.sys.Stdio.eprintln(msg) }
-    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
-    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
-}
-
 fn run() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed } {
     // Creates what is missing, on every start.
     let _ = sql.migrate([
@@ -101,7 +94,7 @@ fn run() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFailed
 }
 
 pub fn main() fails { sql.Error, events.ListenerFailed } {
-    provide { std.sys.Host, std.tasks.PoolTasks, Log,
+    provide { std.sys.Host, std.tasks.PoolTasks, events.log.Stderr,
               sql.sqlite.Open("shop.db", .{}), tx.sqlite.Join,
               events.Live, confirm.Listener } { run()? }
 }
@@ -126,9 +119,10 @@ Package {
     entry: "shop.main"
     toolchain: "0.0.25"
     deps: [
-        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/tx" }, caps: [.Clock] }
-        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
-        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.1.0", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "events.log", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.0", path: "lib/events_log" }, caps: [.Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
     grants: [
@@ -140,27 +134,109 @@ Package {
 }
 ```
 
-`shop.blood` is the same, with two changes:
+`shop.blood` is the same, with two changes. `tx.pg.migrate` is `sql.migrate` with a lock:
 
 ```blood
+    let _ = tx.pg.migrate([
         sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG },
 ```
 
 ```blood
 pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed } {
-    provide { std.sys.Host, std.tasks.PoolTasks, Log,
+    provide { std.sys.Host, std.tasks.PoolTasks, events.log.Stderr,
               tx.pg.Open(tx.pg.config(std.sys.Env.var("DATABASE_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/shop")?),
               events.Live, confirm.Listener } { run()? }
 }
 ```
 
+The `grants` say what packages that your application does not name may use. Blood asks for each one, and none can be left out:
+
+| Grant | For |
+|---|---|
+| `sql.sqlite` → `bsqlite` | SQLite itself: its file, the time, and its messages |
+| `tx.pg` → `sql.pg`, `tx.pg` → `pg` | the connection to PostgreSQL: network, time-outs, certificates, and random numbers for the login |
+| `tx.pg` → `sql.pg` → `tls`, `tx.pg` → `pg` → `tls.io` | encrypted connections. Blood asks for them also when the URL does not use TLS |
+
+`blood pkg lock` prints the exact line of a missing one. Blood wants one grant for each package at the end of a path: if another dependency, such as `http`, already brings `tls` and `tls.io`, keep only one of the two lines.
+
 ### Notes
 
 - **Use the same `rev` for all the packages of this library.** It is the tag of a release, or the full hash of a commit.
-- **`sql.migrate` creates the tables on the first start, and does nothing on the next ones.** The table of the library is one more migration of your application: choose its number, and do not change it later. It allows one migrating process at a time. If several instances start together on an empty database, one can fail and must be started again.
+- **`sql.migrate` creates the tables on the first start, and does nothing on the next ones.** The table of the library is one more migration of your application: choose its number, and do not change it later. It allows one migrating process at a time. On PostgreSQL several instances can start together with `tx.pg.migrate`: one works and the others wait. All its migrations are one transaction, so it does not accept statements such as `CREATE INDEX CONCURRENTLY`.
 - **`with_delivery` delivers events while its block runs.** An application that publishes and forgets it does not compile. For tests, and for processes that only publish, use `events.Publisher.WithoutDelivery` instead.
-- **Provide a real `std.Log`.** The failures of `Independent` listeners only go there. A `main` that just declares `needs { std.Log }` compiles, and loses them.
-- **Run `check_listeners.sh` in your CI.** Copy it from the root of this repository into your project. Run `sh check_listeners.sh shop.main` with your entry point. It finds listeners that your program does not provide, but cannot prove that a listener will run.
+- **Provide a real `std.Log`.** The failures of `Independent` listeners only go there. `events.log.Stderr` prints warnings and errors: it is an optional package, `events.log`. Any other layer works. A `main` that just declares `needs { std.Log }` compiles, and loses them.
+- **Run `check_listeners.sh` in your CI.** Copy it from the root of this repository into your project. Run `sh check_listeners.sh shop.main` with your entry point. It finds listeners that your program does not provide, but cannot prove that a listener will run. It prints its version: copy it again when you change the `rev`.
+
+## An application with repositories and an HTTP server
+
+`main` provides the program in two steps. The first one has the database, the repositories and the listeners. The second one has the publisher and whatever publishes, such as an HTTP API. It is a function of its own, because Blood 0.0.25 does not accept `with_delivery` directly inside a `provide`:
+
+```blood
+namespace shop
+
+@derive(std.Json, events.Event)
+pub struct OrderPlaced { pub id: i64 }
+@derive(std.Json)
+pub struct Order { pub id: i64 }
+
+/// A repository. It joins the open transaction.
+pub service Orders { fn add(order: Order) fails { sql.Error } }
+pub layer Orders.Sql: Orders needs { sql.Db } {
+    fn add(order: Order) fails { sql.Error } { let _ = sql"INSERT INTO orders(id) VALUES(${order.id})".exec()? }
+}
+
+@derive(tx.Transactional)
+fn place(order: Order) needs { Orders, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    Orders.add(order)?
+    events.publish(OrderPlaced { id: order.id })?
+}
+
+@derive(events.AfterCommit)
+pub fn confirm(e: OrderPlaced) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("order ${e.id} confirmed") }
+
+pub enum OrderError { Duplicate, Unavailable }
+impl http.Status for OrderError { fn status(e: Self) -> u16 { match e { .Duplicate => 409, .Unavailable => 503 } } }
+
+@derive(http.Api)
+pub service Api {
+    @http.post(path: "/orders", status: 201)
+    @http.body(order)
+    fn place_order(order: Order) -> Order fails { OrderError }
+}
+/// It publishes, so it is provided where the publisher is: inside `with_delivery`.
+pub layer Api.Live: Api needs { sql.Db, tx.Manager, Orders, events.Publisher } {
+    fn place_order(order: Order) -> Order fails { OrderError } {
+        try { place.in_tx(order)? } catch { sql.Error.UniqueViolation => fail OrderError.Duplicate, _ => fail OrderError.Unavailable }
+        order.clone()
+    }
+}
+
+/// The second step: the publisher and what publishes. `needs` lists the repositories only to let them pass from `main`.
+fn serve() needs { events.DeliveryNeeds, Orders, std.sys.Net, std.sys.Poll } fails { sql.Error, events.ListenerFailed, std.sys.IoError, http.RouteConflict } {
+    events.with_delivery { worker =>
+        provide { events.Publisher.WithDelivery(worker), Api.Live, Api.Http.App } { http.serve(8080)? }
+    }?
+}
+
+/// The first step: the database, the repositories and the listeners.
+pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed, std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks, events.log.Stderr,
+              tx.pg.Open(tx.pg.config(std.sys.Env.var("DATABASE_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432/shop")?),
+              events.Live, Orders.Sql, confirm.Listener } {
+        let _ = tx.pg.migrate([
+            sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG },
+            sql.Migration { version: 2, name: "orders", up: "CREATE TABLE orders(id BIGINT PRIMARY KEY)" },
+        ])?
+        serve()?
+    }
+}
+```
+
+`package.blood` is the one for PostgreSQL, with `http`. `blood pkg add http` prints its lines.
+
+- **What a layer needs decides its step.** A layer that needs `events.Publisher` goes inside `with_delivery`. The rest goes in `main`.
+- **`serve` names the repositories.** Its `needs` must have every service of `main` that the second step uses. A bundle can group them, here and in any function without a derive.
+- **With several modules,** each one exports two bundles for the same reason: its repositories and listeners, and its API.
 
 ## Listeners
 
@@ -173,7 +249,18 @@ The listener's derive determines when it runs. The compiler checks the dependenc
 | `events.AfterCommitWithoutTx` | the same, with no transaction open, for slow external calls | it is tried again |
 | `events.Independent` | as soon as it can, also if the publisher rolls back | it is logged and lost |
 
-If an `InTransaction` error leaves the transactional function, everything rolls back. If the function catches the error, the transaction continues and the listener's earlier writes stay. To undo only those writes, publish inside a nested `in_tx` and catch its error. On PostgreSQL, a failed SQL statement blocks the transaction until it rolls back to a savepoint.
+When an `InTransaction` listener fails, the whole transaction rolls back. To go on without it, use `events.try_publish`:
+
+```blood
+if !events.try_publish(OrderPlaced { id: order.id })? {
+    // The event was refused, and nothing of it stays. The order does.
+}
+```
+
+- **It publishes in a savepoint.** A refused event leaves neither what its listeners wrote nor its publications. The function also needs `tx.Manager` and `sql.Db`.
+- **A `catch` around `events.publish` does not work.** The listener may have written half of its work, so the transaction can only roll back: everything after it fails with `sql.Error.Transaction`, also the commit.
+- **Any failure counts as a refusal,** also an error of the database in a listener. If you need the reason, publish in a nested `in_tx` and catch `events.ListenerFailed`.
+- **Inside a listener it always returns true.** What a listener publishes is delivered after it returns, and a refusal then fails the listener.
 
 **Retries.** A failed listener waits 10 s, 20 s, 40 s and so on, up to 10 attempts. Then its publication becomes `ABANDONED` and is logged as an error. `events.abandoned()` lists those, and `events.retry_abandoned.in_tx(id)?` tries one again. The first argument of `with_delivery` changes the times:
 
@@ -197,9 +284,40 @@ To write or to publish the result, that listener calls an `in_tx` function.
 
 `@derive(tx.Transactional)` writes `<name>.in_tx`. If the function succeeds, the transaction commits. A typed error that leaves the function rolls it back. Repositories and listeners join the open transaction, with nothing to pass around.
 
+- **The function always needs `tx.Current`,** also when it does not use it. Only `in_tx` provides it, so calling `place(id)` instead of `place.in_tx(id)` does not compile. Inside another transactional function, `place(id)` is part of that transaction. `blood lint` can say that the need is unused: it is advice, and you can allow `unused_needs` in `blood-lint.json`.
+- **`needs` lists services, not bundles.** Blood does not show a derive what a bundle has. The compiler says which one to replace.
 - **One `in_tx` inside another is a savepoint.** If you catch its error, only its own work is undone.
+- **Some errors can commit.** Name them in `commit_on`, on any one parameter of the function, because Blood has no options for a function itself:
+
+  ```blood
+  @derive(tx.Transactional)
+  fn pay(@tx.Transactional(commit_on: "PaymentError.Refused, Expired") id: i64) needs { sql.Db, tx.Current } fails { sql.Error, PaymentError, Expired } { ... }
+  ```
+
+  `pay.in_tx(1)?` then keeps what `pay` wrote, publishes its events, and still fails with the same error. The compiler refuses a name that is not in `fails`. If the commit fails, the caller gets the error of the commit.
+- **Inside another transaction, `commit_on` only keeps the savepoint.** The error goes on to the outer function, and if it leaves that one too, everything rolls back. So the same function keeps its data when an API calls it and loses it when a listener does. To keep it there, catch the error, or name it in the `commit_on` of the outer function.
 - **Ordinary SQL writes need `in_tx`.** Outside it, they fail with `sql.Error.Transaction`. For schema operations, `sql.exec_script` and `sql.migrate` can write outside `in_tx`.
 - **`@derive(tx.ReadOnly)`** gives several reads the same snapshot, and refuses to write or publish.
+
+## Tests of your application
+
+`events.testing` does what a running worker does, when the test says it. Provide `events.Publisher.WithoutDelivery`, and nothing else delivers. Here `migrate` is a function of the application that creates its tables:
+
+```blood
+test "a confirmation is sent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, events.log.Stderr, sql.sqlite.Memory, tx.sqlite.Join, events.Live, confirm.Listener, events.Publisher.WithoutDelivery } {
+        migrate()?
+        place.in_tx(1)?
+        assert events.testing.deliver_pending()? == 1
+        assert events.testing.publications("shop.confirm")?[0].status == "COMPLETED"
+    }
+}
+```
+
+- **`deliver_pending` delivers what is waiting now** and returns how many it tried. What the listeners publish waits for the next call.
+- **`publications` takes the full name of the listener** and gives its rows, the oldest first, with the status, the attempts and the last error.
+- **To test the end of the retries,** call `deliver_pending(.{ max_attempts: 1 })`: a listener that fails is `ABANDONED` at once.
+- **`Independent` listeners do not run** without a worker. If the event has one, the test needs a real `std.Log`, such as `events.log.Stderr`: with `std.Log.Null`, publishing fails with `events.WithoutDelivery`.
 
 ## Guarantees
 
@@ -235,9 +353,10 @@ They are tested on SQLite and on PostgreSQL. [The specification](docs/spec.md) h
 
 This comparison uses the Spring Modulith documentation for version 2.2.
 
-| | Spring Modulith 2.2 | Transfusion 0.1 |
+| | Spring Modulith 2.2 | Transfusion 0.2 |
 |---|---|---|
 | Transactions | `@Transactional`, joins the open one by default | `@derive(tx.Transactional)`, a nested one is a savepoint |
+| Commit and still fail | `noRollbackFor` | `commit_on` |
 | Listener in the publisher's transaction | `@EventListener` | `events.InTransaction` |
 | Listener after the commit | `@ApplicationModuleListener` | `events.AfterCommit` |
 | How listeners are found | by the framework, at startup | each module exports a bundle, and the application provides it |
@@ -253,13 +372,15 @@ This comparison uses the Spring Modulith documentation for version 2.2.
 
 Spring Modulith is mature and does much more. Transfusion only covers transactions and events.
 
-## Ideas for v0.2
+## Ideas for later
 
 Not decided and not promised:
 
 - Several workers per process, so other listeners can run while one is slow.
 - Renewing the lease while a listener is still running.
 - Archiving completed publications in another table, instead of keeping or deleting them.
+- Saying why a listener failed. Today the log, the table and `ListenerFailed` only have the name of the error, not its fields.
+- Letting a listener give up at once on an error that a retry cannot solve, or have its own number of attempts. Today all share one `DeliveryOptions`.
 
 ## Development
 

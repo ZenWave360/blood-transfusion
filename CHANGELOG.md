@@ -2,6 +2,30 @@
 
 ## v0.2.0 (not released yet)
 
+From what the first application found. It needs Blood 0.0.25. The table and `events.SCHEMA_*` do not change.
+
+### Changes that can break an application
+
+- A transactional function must have `tx.Current` in its `needs`. Without it, it does not compile. Forgetting `.in_tx` outside a transaction does not compile either.
+- After a failed `events.publish`, the transaction can only roll back, also when the error is caught. Before, it committed what the listener had written until then. Use `events.try_publish`.
+- `tx.Current` and `tx.Manager` have one more operation, `rollback_only`. Only a layer of your own for one of them must change.
+
+### New
+
+- `events.try_publish` publishes in a savepoint, and returns whether every `InTransaction` listener accepted the event.
+- `commit_on`, an option of `tx.Transactional`, for errors that commit and still fail.
+- `events.testing.deliver_pending` and `events.testing.publications`, for the tests of an application.
+- `tx.pg.migrate`, for several instances that start together.
+- `events.log.Stderr`, an optional log for warnings and errors. It is a package of its own, `events.log`, because it needs `.Stdio`.
+
+### Clearer errors
+
+- A bundle in the `needs` of a function with a derive is refused with its name and what to write instead.
+
+### Tools
+
+- `check_listeners.sh` 0.2.0 prints its version. Copy it again.
+
 ## v0.1.0 (2026-12-30)
 
 The first version. It needs Blood 0.0.25.
