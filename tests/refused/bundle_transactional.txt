@@ -1,0 +1,5 @@
+`library_tests.Both` in `needs` is a bundle, and Blood does not show a derive what is in it: list its services instead
+namespace library_tests
+bundle Both = { sql.Db, tx.Current }
+@derive(tx.Transactional)
+fn writes() needs { Both } fails { sql.Error } { let _ = sql"DELETE FROM orders".exec()? }

@@ -102,6 +102,9 @@ priv fn build_listener(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.me
     let asks = false
     let extra: Vec<std.meta.Def> = []
     for d in sig.needs {
+        // The services say where they come from. A bundle does not, and its members are not in the schema.
+        let need = std.meta.def_info(s, d)
+        if !need.has_origin { fail std.meta.Refused { field: "", reason: "`${need.path}` in `needs` is a bundle, and Blood does not show a derive what is in it: list its services instead" } }
         if upper && d.id == s.uses[8].id {
             fail std.meta.Refused { field: "", reason: if without_tx { "a listener without a transaction cannot publish by itself, only through an `in_tx` function" } else { "an independent listener has no transaction to publish in" } }
         }

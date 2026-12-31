@@ -1,0 +1,5 @@
+`library_tests.Both` in `needs` is a bundle, and Blood does not show a derive what is in it: list its services instead
+namespace library_tests
+bundle Both = { sql.Db, tx.Current }
+@derive(tx.ReadOnly)
+fn reads() -> i64 needs { Both } fails { sql.Error } { n("SELECT 1")? }

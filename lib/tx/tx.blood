@@ -125,6 +125,11 @@ priv fn build_tx(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     let std.meta.DefShape.Fn { sig, .. } = info.shape else {
         return .Refuse { field: "", reason: "only a function can be transactional" }
     }
+    for d in sig.needs {
+        // The services say where they come from. A bundle does not, and its members are not in the schema.
+        let need = std.meta.def_info(s, d)
+        if !need.has_origin { return .Refuse { field: "", reason: "`${need.path}` in `needs` is a bundle, and Blood does not show a derive what is in it: list its services instead" } }
+    }
     // A forked task has its own identity, so its writes would escape the transaction.
     for d in sig.needs {
         if std.meta.def_info(s, d).path == "std.tasks.Tasks" { return .Refuse { field: "", reason: "a transactional function cannot start tasks" } }
