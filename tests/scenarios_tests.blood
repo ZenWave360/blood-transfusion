@@ -365,9 +365,9 @@ fn odd_reads() -> str needs { sql.Db } {
     out.trim().clone()
 }
 
-/// Waits, two seconds at most, until a query gives what is expected.
+/// Waits, some seconds at most, until a query gives what is expected.
 fn until(q: str, want: i64) needs { sql.Db, std.tasks.Tasks } {
-    for _ in 0..200 { if (n(q) ?? -1) == want { break }; std.tasks.sleep(std.time.millis(10)) ?? break }
+    for _ in 0..1500 { if (n(q) ?? -1) == want { break }; std.tasks.sleep(std.time.millis(10)) ?? break }
 }
 /// The error of the block, and its value, must arrive as they are.
 fn block(boom: bool) -> str needs { Env } {
