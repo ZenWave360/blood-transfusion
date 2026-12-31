@@ -3,6 +3,7 @@ Package {
     entry: "app.main"
     deps: [
         Dep { name: "events", caps: [.Clock, .Stdio] }
+        Dep { name: "events.log", caps: [.Stdio] }
         Dep { name: "tx", caps: [.Clock, .Stdio] }
         Dep { name: "orders", caps: [.Clock, .Stdio] }
         Dep { name: "inventory", caps: [.Clock, .Stdio] }

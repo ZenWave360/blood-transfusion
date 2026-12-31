@@ -1,0 +1,20 @@
+/// A log for applications that do not have one. It is a package of its own because it needs `.Stdio`, and Blood asks for the permissions of a package even when nobody uses the part that needs them.
+namespace events.log
+
+/// Prints warnings and errors to standard error, one line each, with the fields as `name=value`. It has no spans.
+/// The failures of the library only go to `std.Log`, so without a real one they are silent.
+pub layer Stderr: std.Log needs { std.sys.Stdio } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Warn.severity() }
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) { std.sys.Stdio.eprintln(line(level, target, msg, fields)) }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+/// The text of one line.
+pub fn line(level: std.log.Level, target: str, msg: str, fields: [std.log.Field]) -> str {
+    let out = if target == "" { "${level.as_str()}: $msg" } else { "${level.as_str()} $target: $msg" }
+    for f in fields {
+        out.push(match f { .Str(k, v) => " $k=$v", .Int(k, v) => " $k=$v", .Uint(k, v) => " $k=$v", .Float(k, v) => " $k=$v", .Bool(k, v) => " $k=$v" })
+    }
+    out
+}

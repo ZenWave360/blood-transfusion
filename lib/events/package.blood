@@ -1,5 +1,6 @@
 Package {
     name: "events"
+    version: "0.2.0"
     deps: [
         Dep { name: "tx", caps: [.Clock] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

@@ -1,5 +1,7 @@
 # Changelog
 
+## v0.2.0 (not released yet)
+
 ## v0.1.0 (2026-12-30)
 
 The first version. It needs Blood 0.0.25.

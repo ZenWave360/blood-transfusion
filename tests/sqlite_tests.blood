@@ -152,3 +152,11 @@ test "sqlite: the migrations of PostgreSQL are refused" {
         assert r == "usage"
     }
 }
+test "the log for standard error" {
+    provide { std.sys.Host } { provide { events.log.Stderr } {
+        assert std.Log.enabled(.Error, "") && std.Log.enabled(.Warn, "events")
+        assert !std.Log.enabled(.Info, "")
+    } }
+    assert events.log.line(.Error, "", "it failed", []) == "error: it failed"
+    assert events.log.line(.Warn, "shop", "slow", [std.log.Field.Str("who", "me"), std.log.Field.Int("ms", 7), std.log.Field.Bool("again", true)]) == "warn shop: slow who=me ms=7 again=true"
+}

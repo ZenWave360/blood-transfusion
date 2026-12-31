@@ -14,9 +14,17 @@ expect() {
 }
 cp -R "$shop" "$dir/shop"
 
+# The release is the first one of the changelog.
+release=$(sed -n 's/^## v\([0-9.]*\).*/\1/p' CHANGELOG.md | head -n 1)
+for p in tx tx_pg events events_log; do
+  if grep -qF "version: \"$release\"" lib/$p/package.blood; then echo "ok   lib/$p has the version of the changelog"
+  else echo "FAIL lib/$p does not have version $release"; bad=1; fi
+done
+
 # `orders` publishes and does not listen.
 check; expect "complete modules, one with no listeners" 0 "ok: 4 listeners, each one is provided somewhere in a function outside the tests"
 expect "  and the limit is stated" 0 "limit: this does not prove that they run"
+expect "  and the version of the changelog" 0 "check_listeners.sh $release"
 check app.main; expect "complete modules, by program" 0 "ok: 4 listeners, each one is provided somewhere in the programs named"
 
 cat >> "$notify" <<'X'

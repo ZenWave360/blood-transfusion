@@ -2,6 +2,7 @@ Package {
     name: "library_tests"
     deps: [
         Dep { name: "events", caps: [.Clock] }
+        Dep { name: "events.log", caps: [.Stdio] }
         Dep { name: "tx", caps: [.Clock] }
         Dep { name: "tx.pg", caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

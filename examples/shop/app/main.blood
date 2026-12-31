@@ -8,14 +8,6 @@ fn place_order(id: i64, qty: i64) needs { sql.Db, tx.Manager, events.Publisher }
     orders.place.in_tx(id, qty)?
 }
 
-/// Prints warnings and errors.
-pub layer Log.Stderr: std.Log needs { std.sys.Stdio } {
-    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Warn.severity() }
-    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { std.sys.Stdio.eprintln(msg) }
-    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
-    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
-}
-
 fn demo(id: i64, qty: i64) needs { sql.Db, tx.Manager, events.Publisher, std.sys.Stdio } {
     let out = try { place_order(id, qty)?; "committed" } catch { events.ListenerFailed { error, .. } => error, _ => "sql error" }
     std.sys.Stdio.eprintln("order $id: $out")
@@ -37,7 +29,7 @@ fn serve() needs { events.DeliveryNeeds, std.sys.Stdio } fails { sql.Error, even
     } }?
 }
 pub fn main() fails { sql.Error, events.ListenerFailed } {
-    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, Log.Stderr, Modules } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, events.log.Stderr, Modules } {
         migrate()?
         serve()?
         for p in sql"SELECT * FROM event_publication ORDER BY publication_date, rowid".query_as<events.Publication>()? {

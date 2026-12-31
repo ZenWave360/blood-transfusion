@@ -1,0 +1,4 @@
+Package {
+    name: "events.log"
+    version: "0.2.0"
+}

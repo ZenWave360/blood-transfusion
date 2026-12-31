@@ -8,7 +8,7 @@ fn setup() needs { sql.Db } fails { sql.Error } {
 fn count(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
 
 test "commit: in-tx listener writes with the order; after-commit ones wait, then get a status" {
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, sql.sqlite.Memory, std.sys.Stdio.Null, Log.Stderr, Modules, events.Publisher.WithoutDelivery } {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, sql.sqlite.Memory, std.sys.Stdio.Null, events.log.Stderr, Modules, events.Publisher.WithoutDelivery } {
         setup()?
         place_order(13, 4)?
         assert count("SELECT qty FROM stock")? == 6
