@@ -35,7 +35,7 @@ test "sqlite: a repository below the joining layer fails and writes nothing" {
         let dir = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("test.db")?
-        provide { sql.sqlite.Open(path, busy_ms: 300), Audit.Sql, tx.CommitSignal.None, events.internal.Inbox.Memory, events.internal.Detached.Memory } {
+        provide { sql.sqlite.Open(path, busy_ms: 300), Audit.Sql, tx.CommitSignal.Ignore, events.internal.Inbox.Memory, events.internal.Detached.Memory } {
             sql.exec_script(TABLES)?
             sql.exec_script(events.SCHEMA_SQLITE)?
             provide { tx.sqlite.Join, std.Log.Null, Notes.Memory, Nap.Sleep, Listening, events.internal.Transactional, Publishing } {
@@ -111,7 +111,7 @@ fn keeps_going() needs { tx.Current, sql.Db, tx.Manager } fails { sql.Error, Boo
 @derive(tx.Transactional)
 fn auditing_twice() needs { tx.Current, sql.Db } fails { sql.Error, Boom } { let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?; fail Boom {} }
 test "sqlite: the commit fails after a nested rollback that failed" {
-    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, UndoFails, tx.CommitSignal.None, tx.sqlite.Join } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, UndoFails, tx.CommitSignal.Ignore, tx.sqlite.Join } {
         sql.exec_script(TABLES)?
         let r = try { keeps_going.in_tx()?; "ok" } catch { Boom {} => "boom", e => "$e" }
         assert r == "Error.Transaction"
@@ -145,9 +145,10 @@ test "sqlite: a caught listener failure, one level down" { provide { std.sys.Hos
 test "sqlite: trying to publish" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("trying to publish")? == expected("trying to publish") } }
 test "sqlite: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("an error that commits")? == expected("an error that commits") } }
 test "sqlite: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("testing an application")? == expected("testing an application") } }
+test "sqlite: reading publications with SQL" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("reading publications with SQL")? == expected("reading publications with SQL") } }
 test "sqlite: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_sqlite("a caught listener failure")? == expected("a caught listener failure") } }
 test "sqlite: the migrations of PostgreSQL are refused" {
-    provide { std.sys.Host, sql.sqlite.Memory, tx.CommitSignal.None, tx.sqlite.Join } {
+    provide { std.sys.Host, sql.sqlite.Memory, tx.CommitSignal.Ignore, tx.sqlite.Join } {
         let r = try { let _ = tx.pg.migrate([sql.Migration { version: 1, name: "one", up: "CREATE TABLE one(id BIGINT)" }])?; "ok" } catch { sql.Error.Usage => "usage", _ => "other" }
         assert r == "usage"
     }

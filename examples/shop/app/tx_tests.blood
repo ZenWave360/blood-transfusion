@@ -74,7 +74,7 @@ fn place_order(id: i64, ok: bool) needs { tx.Current, sql.Db } fails { sql.Error
     if !ok { fail Rejected {} }
 }
 test "derived transactional function" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, tx.CommitSignal.None, tx.sqlite.Join } {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, tx.CommitSignal.Ignore, tx.sqlite.Join } {
         setup()?
         place_order.in_tx(1, true)?
         let r = try { place_order.in_tx(2, false)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }

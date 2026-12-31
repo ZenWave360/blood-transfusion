@@ -33,7 +33,7 @@ pub fn main() fails { sql.Error, events.ListenerFailed } {
         migrate()?
         serve()?
         for p in sql"SELECT * FROM event_publication ORDER BY publication_date, rowid".query_as<events.Publication>()? {
-            std.sys.Stdio.eprintln("${p.subscriber_id} ${p.status} ${p.last_error ?? ""}")
+            std.sys.Stdio.eprintln("${p.listener} ${p.status} ${p.last_error ?? ""}")
         }
     }
 }

@@ -98,7 +98,7 @@ test "pg: after a cancellation during a statement" { provide { std.sys.Host, std
 test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
 test "pg: the joining layer refuses a database provided apart" {
-    provide { std.sys.Host, tx.CommitSignal.None } {
+    provide { std.sys.Host, tx.CommitSignal.Ignore } {
         let r = try { provide { sql.pg.Open(tx.pg.config(server("postgres"))?), Audit.Sql } { provide { tx.sqlite.Join } { Audit.record(1)? } }; "ok" } catch { e => "sql $e" }
         assert r == "sql Error.Usage"
     }
@@ -270,6 +270,8 @@ test "pg: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks }
 @tag("postgres")
 test "pg: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("testing an application", "transfusion_test_testing_an_application", "")? == expected("testing an application") } }
 @tag("postgres")
+test "pg: reading publications with SQL" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("reading publications with SQL", "transfusion_test_reading_publications", "")? == expected("reading publications with SQL") } }
+@tag("postgres")
 test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
 const STEPS: [sql.Migration; 2] = [sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG }, sql.Migration { version: 2, name: "slow", up: "CREATE TABLE kept(id BIGINT NOT NULL); INSERT INTO kept SELECT 1 FROM pg_sleep(0.3)" }]
 /// Starts the application, on a connection of its own.
@@ -282,7 +284,7 @@ fn instance(bad: bool) -> str needs { sql.Db, tx.Manager } {
 /// The first call fails at its last migration and leaves nothing. Then four instances start together: one applies them all.
 fn migrating(db: str) -> str needs { Net } fails { sql.Error } {
     new_db(db)?
-    provide { tx.CommitSignal.None, tx.pg.Open(tx.pg.config(server(db))?) } {
+    provide { tx.CommitSignal.Ignore, tx.pg.Open(tx.pg.config(server(db))?) } {
         let bad = instance(true)
         let left = n("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")?
         let got: Vec<str> = scope {

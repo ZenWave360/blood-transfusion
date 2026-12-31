@@ -77,10 +77,12 @@ pub struct ListenerFailed { pub listener: str, pub error: str }
 
 /// One stored publication: an event for one `AfterCommit` listener, the subscriber. For reading; the library writes it.
 /// `status` is PUBLISHED, PROCESSING, COMPLETED, FAILED, RESUBMITTED or ABANDONED.
+/// `listener` is the column `subscriber_id`, and `attempts` is `completion_attempts`. A query of your own must return the columns
+/// with their own names, as `SELECT *` does.
 @derive(sql.Row, Show)
 pub struct Publication {
-    pub id: str, pub event_id: str, pub subscriber_id: str, pub event_type: str, pub serialized_event: str,
-    pub status: str, pub completion_attempts: i64, pub last_error: Option<str>,
+    pub id: str, pub event_id: str, @sql.Row(column: "subscriber_id") pub listener: str, pub event_type: str, pub serialized_event: str,
+    pub status: str, @sql.Row(column: "completion_attempts") pub attempts: i64, pub last_error: Option<str>,
 }
 /// The publications given up, the one that failed first at the top.
 pub fn abandoned(limit: u64 = 100) -> Vec<Publication> needs { sql.Db } fails { sql.Error } {
@@ -135,7 +137,7 @@ pub trait AfterCommitWithoutTx {}
 pub trait Independent {}
 
 /// Everything else the library needs between the database and the modules. The modules go after it.
-pub bundle Live = { tx.CommitSignal.None, internal.Inbox.Memory, internal.Committed, internal.Detached.Memory, internal.Listeners.None, internal.UpperListeners.None, internal.Transactional }
+pub bundle Live = { tx.CommitSignal.Ignore, internal.Inbox.Memory, internal.Committed, internal.Detached.Memory, internal.Listeners.None, internal.UpperListeners.None, internal.Transactional }
 /// What a function that calls `with_delivery` needs.
 pub bundle DeliveryNeeds = { sql.Db, tx.Manager, internal.Inbox, internal.Bus, internal.Listeners, internal.UpperListeners, internal.Detached, std.Log, std.sys.Clock, std.tasks.Tasks }
 

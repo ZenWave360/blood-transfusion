@@ -9,6 +9,7 @@ From what the first application found. It needs Blood 0.0.25. The table and `eve
 - A transactional function must have `tx.Current` in its `needs`. Without it, it does not compile. Forgetting `.in_tx` outside a transaction does not compile either.
 - After a failed `events.publish`, the transaction can only roll back, also when the error is caught. Before, it committed what the listener had written until then. Use `events.try_publish`.
 - `tx.Current` and `tx.Manager` have one more operation, `rollback_only`. Only a layer of your own for one of them must change.
+- New names: `events.Publication` has `listener` and `attempts` instead of `subscriber_id` and `completion_attempts`, and `tx.CommitSignal.None` is `tx.CommitSignal.Ignore`. The columns of the table keep theirs.
 
 ### New
 

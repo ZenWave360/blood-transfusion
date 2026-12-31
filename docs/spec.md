@@ -153,6 +153,8 @@ fn serve() needs { events.DeliveryNeeds } fails { sql.Error, events.ListenerFail
 
 ## 5. Publication log
 
+`events.Publication` is one row, to read. Two fields have shorter names than their columns: `listener` is `subscriber_id`, and `attempts` is `completion_attempts`. The columns do not change.
+
 One row per event and `AfterCommit` listener, written in the publishing transaction. A rollback also removes the row. The registry document calls the listener a "subscriber".
 
 | Status | Meaning |

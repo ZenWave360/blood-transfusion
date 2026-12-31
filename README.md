@@ -266,7 +266,7 @@ if events.try_publish(OrderPlaced { id: order.id })?.result() is .Err(failure) {
 - **An error of the database outside the listeners** is not in the result: `try_publish` itself fails with `sql.Error`.
 - **Inside a listener the result is always `.Ok`.** What a listener publishes is delivered after it returns, and a refusal then fails the listener.
 
-**Retries.** A failed listener waits 10 s, 20 s, 40 s and so on, up to 10 attempts. Then its publication becomes `ABANDONED` and is logged as an error. `events.abandoned()` lists those, and `events.retry_abandoned.in_tx(id)?` tries one again. The first argument of `with_delivery` changes the times:
+**Retries.** A failed listener waits 10 s, 20 s, 40 s and so on, up to 10 attempts. Then its publication becomes `ABANDONED` and is logged as an error. `events.abandoned()` lists those, and `events.retry_abandoned.in_tx(id)?` tries one again. In an `events.Publication`, `listener` is the column `subscriber_id` and `attempts` is `completion_attempts`. To read them with your own SQL, use `SELECT *` or the names of the columns: `query_as<events.Publication>()` does not find a column that you rename with `AS`. The first argument of `with_delivery` changes the times:
 
 ```blood
 events.with_delivery(.{ max_attempts: 5, delete_completed_after: .Some(std.time.seconds(604800)) }) { worker => ... }?

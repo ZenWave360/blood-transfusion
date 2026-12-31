@@ -76,6 +76,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "trying to publish" => trying_to_publish()?
         "an error that commits" => "${kept()?} | ${usable()}"
         "testing an application" => testing()?
+        "reading publications with SQL" => reading_publications()?
         _ => "no such scenario"
     }
 }
@@ -151,6 +152,7 @@ pub fn expected(name: str) -> str {
         "trying to publish" => "refused by library_tests.write_and_fail: library_tests.Boom, broken by library_tests.write_and_fail: sql.Error.UniqueViolation, accepted orders=2 audit=1 publications=1 | delivered=1 [told accepted] FAILED:library_tests.Boom audit=1 publications=1"
         "an error that commits" => "ok: paid 1/1/1 | refused: refused no money 1/1/1 | broken: broken bug 0/0/0 | expired: expired 3 2 c 1/1/1 | late: sql Error.ForeignKeyViolation 0/0/0 | outer fails: refused no money 0/0/0 | outer catches: paid 1/1/1 | $USABLE"
         "testing an application" => "stored=PUBLISHED/0 1 delivered=1 FAILED/1 library_tests.Boom again=0 | delivered=1 ABANDONED/1 | delivered=2 COMPLETED/1 next=4 COMPLETED/1 nobody=0"
+        "reading publications with SQL" => "all=library_tests.ship/0 named=library_tests.ship/0 renamed=refused own=library_tests.ship/0"
         _ => "?"
     }
 }
@@ -695,17 +697,17 @@ fn second_chance() -> str needs { Env } fails { sql.Error, events.ListenerFailed
     } }?
     let list = events.abandoned()?
     let p = list[0].clone()
-    let before = "abandoned=${list.len()} ${p.status}:${p.last_error ?? ""}/${p.completion_attempts}"
+    let before = "abandoned=${list.len()} ${p.status}:${p.last_error ?? ""}/${p.attempts}"
     let undone = try { "${retry_and_fail.in_tx(p.id)?}" } catch { Boom {} => "true", e => "sql $e" }
     let still = n(given_up)?
     let retried = events.retry_abandoned.in_tx(p.id)?
     let again = events.retry_abandoned.in_tx(p.id)?
     let missing = events.retry_abandoned.in_tx("00000000-0000-4000-8000-000000000000")?
     let row = shaken()?
-    let now = "abandoned=${events.abandoned()?.len()} ${row.status}/${row.completion_attempts} | tries=${tries()}"
+    let now = "abandoned=${events.abandoned()?.len()} ${row.status}/${row.attempts} | tries=${tries()}"
     events.with_delivery(options) { _worker => until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 2) }?
     let end = shaken()?
-    "$before undone=$undone/$still retried=$retried again=$again missing=$missing $now after=${end.status}:${end.last_error ?? ""} attempts=${end.completion_attempts} tries=${tries()} same_event=${end.event_id == p.event_id && end.id == p.id} others=${n("SELECT count(*) FROM event_publication")?}"
+    "$before undone=$undone/$still retried=$retried again=$again missing=$missing $now after=${end.status}:${end.last_error ?? ""} attempts=${end.attempts} tries=${tries()} same_event=${end.event_id == p.event_id && end.id == p.id} others=${n("SELECT count(*) FROM event_publication")?}"
 }
 fn shaken() -> events.Publication needs { sql.Db } fails { sql.Error } { sql"SELECT * FROM event_publication WHERE subscriber_id = 'library_tests.shake'".query_as<events.Publication>()?[0].clone() }
 @derive(tx.Transactional)
@@ -719,7 +721,7 @@ fn second_chance_now() -> str needs { Env } fails { sql.Error, events.ListenerFa
         until("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'", 1)
     } }?
     let end = shaken()?
-    "${end.status} attempts=${end.completion_attempts} tries=${tries()}"
+    "${end.status} attempts=${end.attempts} tries=${tries()}"
 }
 
 // A nested transaction that cannot be undone.
@@ -782,7 +784,7 @@ fn not_ours() -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
         std.tasks.sleep(std.time.millis(250)) ?? ()
     } }?
     let out = ""
-    for p in sql"SELECT * FROM event_publication WHERE event_type = 'old.Order' ORDER BY status".query_as<events.Publication>()? { out.push("${p.status}/${p.completion_attempts} ") }
+    for p in sql"SELECT * FROM event_publication WHERE event_type = 'old.Order' ORDER BY status".query_as<events.Publication>()? { out.push("${p.status}/${p.attempts} ") }
     let log = Notes.all()
     "${out}delivered=${n("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")?} shipments=${n("SELECT count(*) FROM shipments")?} failed=${n("SELECT count(*) FROM event_publication WHERE last_error IS NOT NULL")?} nobody=${times(log, "for nobody of old.Order, but this application does not have that listener")} ship=${times(log, "for library_tests.ship of old.Order, but that listener takes another event type")}"
 }
@@ -1028,7 +1030,18 @@ fn testing() -> str needs { Env } fails { sql.Error } {
         out
     }
 }
-fn listed(listener: str) -> str needs { sql.Db } fails { sql.Error } { let p = events.testing.publications(listener)?; if p.len() == 0 { "none" } else { "${p[0].status}/${p[0].completion_attempts}" } }
+fn listed(listener: str) -> str needs { sql.Db } fails { sql.Error } { let p = events.testing.publications(listener)?; if p.len() == 0 { "none" } else { "${p[0].status}/${p[0].attempts}" } }
+/// A query of the application keeps the names of the columns, in a `Publication` or in a struct of its own.
+fn reading_publications() -> str needs { Env } fails { sql.Error } {
+    let _ = placing(1, 1, false)
+    let all = sql"SELECT * FROM event_publication WHERE subscriber_id = 'library_tests.ship'".query_as<events.Publication>()?
+    let named = sql"SELECT id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, last_error FROM event_publication WHERE subscriber_id = 'library_tests.ship'".query_as<events.Publication>()?
+    let renamed = try { sql"SELECT id, event_id, subscriber_id AS listener, event_type, serialized_event, status, completion_attempts AS attempts, last_error FROM event_publication".query_as<events.Publication>()?; "read" } catch { _ => "refused" }
+    let own = sql"SELECT subscriber_id AS listener, completion_attempts AS attempts FROM event_publication WHERE subscriber_id = 'library_tests.ship'".query_as<Own>()?
+    "all=${all[0].listener}/${all[0].attempts} named=${named[0].listener}/${named[0].attempts} renamed=$renamed own=${own[0].listener}/${own[0].attempts}"
+}
+@derive(sql.Row)
+priv struct Own { listener: str, attempts: i64 }
 /// A refused event leaves nothing. Inside a listener the refusal comes later, and fails the listener.
 fn trying_to_publish() -> str needs { Env } fails { sql.Error } {
     let accepted = trying_three.in_tx()?
