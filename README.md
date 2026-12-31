@@ -299,6 +299,12 @@ To write or to publish the result, that listener calls an `in_tx` function.
   ```
 
   `pay.in_tx(1)?` then keeps what `pay` wrote, publishes its events, and still fails with the same error. The compiler refuses a name that is not in `fails`. If the commit fails, the caller gets the error of the commit.
+- **A function without parameters** gets an empty one for the option, and the caller writes `close_day.in_tx(())?`:
+
+  ```blood
+  @derive(tx.Transactional)
+  fn close_day(@tx.Transactional(commit_on: "Expired") _options: ()) needs { sql.Db, tx.Current } fails { sql.Error, Expired } { ... }
+  ```
 - **Inside another transaction, `commit_on` only keeps the savepoint.** The error goes on to the outer function, and if it leaves that one too, everything rolls back. So the same function keeps its data when an API calls it and loses it when a listener does. To keep it there, catch the error, or name it in the `commit_on` of the outer function.
 - **Ordinary SQL writes need `in_tx`.** Outside it, they fail with `sql.Error.Transaction`. For schema operations, `sql.exec_script` and `sql.migrate` can write outside `in_tx`.
 - **`@derive(tx.ReadOnly)`** gives several reads the same snapshot, and refuses to write or publish.

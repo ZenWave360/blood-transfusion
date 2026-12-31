@@ -291,7 +291,7 @@ The rest has its own tests:
 - A task cannot be recognised as the child of another: `fork` cannot be intercepted, and a scope's token cannot be stored in a layer.
 - Generic services, `dyn` traits and stored functions with `needs` are rejected. A classic map from type to handlers cannot be written.
 - A deriver sees its target and what the target reaches, not the whole program.
-- A derive does not see the members of a bundle, so it refuses one in `needs`. An option goes on a parameter, a field or a variant, never on a function, and its value cannot be a list. That is why `commit_on` is a text on a parameter, and a function without parameters cannot have it.
+- A derive does not see the members of a bundle, so it refuses one in `needs`. An option goes on a parameter, a field or a variant, never on a function, and its value cannot be a list. That is why `commit_on` is a text on a parameter. A function without parameters needs an empty one, `_options: ()`.
 - `provide` inside a `quote` is not built yet. `lib/tx/tx.blood` builds those nodes by hand.
 - A listener missing from its bundle never runs, and neither `blood check` nor `blood lint` reports it.
 - The event and listener names are stored. After renaming either, or changing the event type of a listener, its unfinished rows are left untouched and reported. Finish them first, or update the table.

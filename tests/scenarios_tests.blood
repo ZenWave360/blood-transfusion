@@ -77,6 +77,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "an error that commits" => "${kept()?} | ${usable()}"
         "testing an application" => testing()?
         "reading publications with SQL" => reading_publications()?
+        "an error that commits, without parameters" => "${closing()?} orders=${n("SELECT count(*) FROM orders")?}"
         _ => "no such scenario"
     }
 }
@@ -153,6 +154,7 @@ pub fn expected(name: str) -> str {
         "an error that commits" => "ok: paid 1/1/1 | refused: refused no money 1/1/1 | broken: broken bug 0/0/0 | expired: expired 3 2 c 1/1/1 | late: sql Error.ForeignKeyViolation 0/0/0 | outer fails: refused no money 0/0/0 | outer catches: paid 1/1/1 | $USABLE"
         "testing an application" => "stored=PUBLISHED/0 1 delivered=1 FAILED/1 library_tests.Boom again=0 | delivered=1 ABANDONED/1 | delivered=2 COMPLETED/1 next=4 COMPLETED/1 nobody=0"
         "reading publications with SQL" => "all=library_tests.ship/0 named=library_tests.ship/0 renamed=refused own=library_tests.ship/0"
+        "an error that commits, without parameters" => "expired 1, expired 2 orders=2"
         _ => "?"
     }
 }

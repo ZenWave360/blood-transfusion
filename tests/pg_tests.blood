@@ -272,6 +272,8 @@ test "pg: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks 
 @tag("postgres")
 test "pg: reading publications with SQL" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("reading publications with SQL", "transfusion_test_reading_publications", "")? == expected("reading publications with SQL") } }
 @tag("postgres")
+test "pg: an error that commits, without parameters" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an error that commits, without parameters", "transfusion_test_commits_without_parameters", "")? == expected("an error that commits, without parameters") } }
+@tag("postgres")
 test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
 const STEPS: [sql.Migration; 2] = [sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG }, sql.Migration { version: 2, name: "slow", up: "CREATE TABLE kept(id BIGINT NOT NULL); INSERT INTO kept SELECT 1 FROM pg_sleep(0.3)" }]
 /// Starts the application, on a connection of its own.

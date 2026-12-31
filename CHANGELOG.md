@@ -11,6 +11,54 @@ From what the first application found. It needs Blood 0.0.25. The table and `eve
 - `tx.Current` and `tx.Manager` have one more operation, `rollback_only`. Only a layer of your own for one of them must change.
 - New names: `events.Publication` has `listener` and `attempts` instead of `subscriber_id` and `completion_attempts`, and `tx.CommitSignal.None` is `tx.CommitSignal.Ignore`. The columns of the table keep theirs.
 
+### From v0.1.0 to v0.2.0
+
+Nothing changes in the database. An application of v0.1.0 and one of v0.2.0 can share it.
+
+**1. The version.** Change `rev: "v0.1.0"` to `rev: "v0.2.0"` in every package of the library, run `blood pkg lock`, and copy `check_listeners.sh` again.
+
+**2. `tx.Current` in every transactional function.** The compiler names each function that does not have it.
+
+```blood
+// Before
+@derive(tx.Transactional)
+fn rename(id: i64, name: str) needs { sql.Db } fails { sql.Error } { ... }
+
+// After
+@derive(tx.Transactional)
+fn rename(id: i64, name: str) needs { sql.Db, tx.Current } fails { sql.Error } { ... }
+```
+
+If the compiler then says that a call needs `tx.Current`, that call has no `.in_tx`, and ran without a transaction of its own. Write `rename.in_tx(id, name)?`, or add `tx.Current` to the `needs` of the function that calls it if it is always part of a transaction.
+
+**3. A `catch` around `events.publish`.** The compiler does not find these: look for them. If the function goes on after the `catch`, it now fails with `sql.Error.Transaction`.
+
+```blood
+// Before: committed the order, and what the listener had written until it failed
+let accepted = try { events.publish(OrderPlaced { id })?; true } catch { events.ListenerFailed { .. } => false, e => fail e }
+
+// After: keeps the order, and nothing of the event
+let accepted = events.try_publish(OrderPlaced { id })?.result().is_ok()
+```
+
+The function also needs `tx.Manager`. A `catch` around `publish_order.in_tx(...)`, with the `events.publish` inside, still works.
+
+**4. New names.** The compiler finds these.
+
+```blood
+// Before
+for p in events.abandoned()? { std.sys.Stdio.eprintln("${p.subscriber_id} ${p.completion_attempts}") }
+provide { tx.CommitSignal.None, sql.sqlite.Memory, tx.sqlite.Join } { ... }
+
+// After
+for p in events.abandoned()? { std.sys.Stdio.eprintln("${p.listener} ${p.attempts}") }
+provide { tx.CommitSignal.Ignore, sql.sqlite.Memory, tx.sqlite.Join } { ... }
+```
+
+Your SQL does not change: the columns are still `subscriber_id` and `completion_attempts`, also in a query that returns `events.Publication`.
+
+**5. Optional.** `tx.pg.migrate` instead of `sql.migrate` on PostgreSQL, `events.log.Stderr` instead of a log of your own, and `events.testing.deliver_pending` instead of `events.internal.deliver_pending` in tests.
+
 ### New
 
 - `events.try_publish` publishes in a savepoint, and returns the `events.ListenerFailed` of an `InTransaction` listener instead of failing with it. Ignoring the answer does not compile.

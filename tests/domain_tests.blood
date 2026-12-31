@@ -226,6 +226,23 @@ pub fn pay(id: i64, @tx.Transactional(commit_on: "PayError.Refused, library_test
         _ => "paid"
     }
 }
+/// It has nothing to receive, so an empty parameter carries the option.
+@derive(tx.Transactional)
+pub fn close_day(@tx.Transactional(commit_on: "Expired") _options: ()) needs { sql.Db, tx.Current } fails { sql.Error, Expired } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    fail Expired { days: 1 }
+}
+/// The other way: for the transaction it is a success, and the caller fails.
+@derive(tx.Transactional)
+pub fn close_night() -> Result<(), Expired> needs { sql.Db, tx.Current } fails { sql.Error } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
+    .Err(Expired { days: 2 })
+}
+pub fn closing() -> str needs { sql.Db, tx.Manager } fails { sql.Error } {
+    let day = try { close_day.in_tx(())?; "closed" } catch { Expired { days, .. } => "expired $days", e => fail e }
+    let night = try { let closed = close_night.in_tx()?; closed?; "closed" } catch { Expired { days, .. } => "expired $days", e => fail e }
+    "$day, $night"
+}
 /// Its transaction decides, whatever `pay` chose: it fails with the same error, or catches it.
 @derive(tx.Transactional)
 pub fn paying(id: i64, catches: bool) needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, PayError, Expired } {
