@@ -1,0 +1,379 @@
+namespace library_tests
+
+// Each successful write has an InTransaction and an AfterCommit reaction,
+// plus an application note that must reach CommitSignal exactly once.
+fn review_emit(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES($id, 1)".exec()?
+    tx.Current.after_commit(tx.Note { topic: "review", id, data: "" })?
+    events.publish(Wrapped { id })?
+}
+
+@derive(tx.Transactional)
+fn review_keep(@tx.Transactional(commit_on: "Boom") id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(id)?
+    fail Boom {}
+}
+
+@derive(tx.Transactional)
+fn review_outer(@tx.Transactional(commit_on: "Boom") _option: ()) needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(1)?
+    review_keep.in_tx(2)?
+}
+
+@derive(tx.Transactional)
+fn review_catch_outer(fail_outer: bool) needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(1)?
+    try { review_keep.in_tx(2)? } catch { Boom {} => (), e => fail e }
+    review_emit(3)?
+    if fail_outer { fail Boom {} }
+}
+
+@derive(tx.Transactional)
+fn review_poison(@tx.Transactional(commit_on: "Boom") id: i64, in_sql: bool) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(id)?
+    try { events.publish(HalfDone { in_sql })? } catch { events.ListenerFailed { .. } => (), e => fail e }
+    fail Boom {}
+}
+
+@derive(tx.Transactional)
+fn review_poison_outer() needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(1)?
+    try { review_poison.in_tx(2, true)?; fail Boom {} } catch { sql.Error.Transaction => (), e => fail e }
+    review_emit(3)?
+}
+
+@derive(tx.Transactional)
+fn review_try_inner() needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(2)?
+    let refused = told(events.try_publish(HalfDone { in_sql: false })?)
+    if refused != "refused by library_tests.write_and_fail: library_tests.Boom" { fail Boom {} }
+    let broken = told(events.try_publish(HalfDone { in_sql: true })?)
+    if !broken.starts_with("broken by library_tests.write_and_fail: sql.Error.") { fail Boom {} }
+    review_emit(3)?
+}
+
+@derive(tx.Transactional)
+fn review_try_outer(fail_outer: bool) needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(1)?
+    review_try_inner.in_tx()?
+    review_emit(4)?
+    if fail_outer { fail Boom {} }
+}
+
+@derive(tx.Transactional)
+fn review_undo() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
+    review_emit(2)?
+    tx.Current.rollback_only()
+}
+
+@derive(tx.Transactional)
+fn review_undo_outer() needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+    review_emit(1)?
+    try { review_undo.in_tx()?; fail Boom {} } catch { sql.Error.Transaction => (), e => fail e }
+    review_emit(3)?
+}
+
+@derive(tx.Transactional)
+fn review_fresh(id: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { review_emit(id)? }
+
+// Check identities as well as counts, through a connection that sees committed
+// rows only. A signal for a rolled-back or duplicate note must fail the test.
+layer ReviewSignal: tx.CommitSignal needs { tx.CommitSignal, Other, Notes } {
+    fn committed(notes: Vec<tx.Note>) {
+        let orders: Vec<i64> = []
+        let publications: Vec<str> = []
+        for note in notes {
+            if note.topic == "review" {
+                if orders.contains(note.id) || Other.count("SELECT count(*) FROM orders WHERE id = ${note.id}") != 1 { Notes.add("wrong order note") }
+                orders.push(note.id)
+            }
+            if note.topic == events.internal.PUBLISHED {
+                if publications.contains(note.data) || Other.count("SELECT count(*) FROM event_publication WHERE id = '${note.data}'") != 1 { Notes.add("wrong publication note") }
+                publications.push(note.data.clone())
+            }
+        }
+        tx.CommitSignal.committed(notes)
+    }
+}
+
+fn review_run(which: str) -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
+    let result = try {
+        match which {
+            "commit" => review_outer.in_tx(())?
+            "fail" => review_catch_outer.in_tx(true)?
+            "catch" => review_catch_outer.in_tx(false)?
+            "poison" => review_poison.in_tx(1, false)?
+            "poison SQL" => review_poison.in_tx(1, true)?
+            "nested poison" => review_poison_outer.in_tx()?
+            "try" => review_try_outer.in_tx(false)?
+            "try rollback" => review_try_outer.in_tx(true)?
+            "undo" => review_undo_outer.in_tx()?
+            _ => ()
+        }
+        "ok"
+    } catch { Boom {} => "boom", sql.Error.Transaction => "transaction", events.ListenerFailed { error, .. } => error, e => "$e" }
+    if which == "undo" { review_fresh.in_tx(4)? }
+    let orders = n("SELECT count(*) FROM orders")?
+    let ids = n("SELECT CAST(COALESCE(sum(id), 0) AS BIGINT) FROM orders")?
+    let audit = n("SELECT count(*) FROM audit")?
+    let rows = events.testing.publications("library_tests.unwrap")?
+    let seen: Vec<i64> = []
+    for row in rows {
+        let event = try { std.json.decode<Wrapped>(row.serialized_event)? } catch { _ => fail sql.Error.Internal }
+        if seen.contains(event.id) || n("SELECT count(*) FROM orders WHERE id = ${event.id}")? != 1 { Notes.add("wrong publication payload") }
+        seen.push(event.id)
+    }
+    let publications = rows.len()
+    let undone = events.testing.publications("library_tests.after_half_done")?.len()
+    let signals = Notes.all()
+    "$result orders=$orders ids=$ids audit=$audit publications=$publications undone=$undone signals=$signals"
+}
+
+fn review_sqlite(which: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, events.ListenerFailed, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("review.db")?
+    provide { sql.sqlite.Open(path, .{}), Notes.Memory, LogToNotes, Other.Sql, Signal, ReviewSignal, events.internal.Inbox.Memory, events.internal.Committed, events.internal.Detached.Memory } {
+        sql.exec_script(TABLES)?
+        sql.exec_script(events.SCHEMA_SQLITE)?
+        provide { sql.sqlite.Open(path, .{}), tx.sqlite.Join, Wiring } { review_run(which)? }
+    }
+}
+
+fn review_pg(which: str, db: str) -> str needs { Net } fails { sql.Error, events.ListenerFailed } {
+    new_db(db)?
+    let result = provide { sql.pg.Open(tx.pg.config(server(db))?), Notes.Memory, LogToNotes, Other.Sql, Signal, ReviewSignal, events.internal.Inbox.Memory, events.internal.Committed, events.internal.Detached.Memory } {
+        sql.exec_script(TABLES)?
+        sql.exec_script(events.SCHEMA_PG)?
+        provide { tx.pg.Open(tx.pg.config(server(db))?), Wiring } { review_run(which)? }
+    }
+    provide { sql.pg.Open(tx.pg.config(server("postgres"))?) } { sql.exec_script("DROP DATABASE $db WITH (FORCE)")? }
+    result
+}
+
+test "review: sqlite nested commit_on outer commits" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("commit")? == "boom orders=2 ids=3 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
+}
+test "review: sqlite nested commit_on outer fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("fail")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+test "review: sqlite nested commit_on outer catches" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("catch")? == "ok orders=3 ids=6 audit=3 publications=3 undone=0 signals=[review=6 orders=3 publications=3]" }
+}
+test "review: sqlite commit_on cannot override failed publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("poison")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+test "review: sqlite commit_on cannot override SQL failure in publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("poison SQL")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+test "review: sqlite nested commit_on cannot override failed publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("nested poison")? == "ok orders=2 ids=4 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
+}
+test "review: sqlite nested try_publish twice then publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("try")? == "ok orders=4 ids=10 audit=4 publications=4 undone=0 signals=[review=8 orders=4 publications=4]" }
+}
+test "review: sqlite outer rollback after nested try_publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("try rollback")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+test "review: sqlite rollback_only savepoint and next transaction" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_sqlite("undo")? == "ok orders=3 ids=8 audit=3 publications=3 undone=0 signals=[review=4 orders=2 publications=2][review=2 orders=3 publications=3]" }
+}
+
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg nested commit_on outer commits" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("commit", "transfusion_review_commit")? == "boom orders=2 ids=3 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg nested commit_on outer fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("fail", "transfusion_review_fail")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg nested commit_on outer catches" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("catch", "transfusion_review_catch")? == "ok orders=3 ids=6 audit=3 publications=3 undone=0 signals=[review=6 orders=3 publications=3]" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg commit_on cannot override failed publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("poison", "transfusion_review_poison")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg commit_on cannot override SQL failure in publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("poison SQL", "transfusion_review_poison_sql")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg nested commit_on cannot override failed publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("nested poison", "transfusion_review_nested_poison")? == "ok orders=2 ids=4 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg nested try_publish twice then publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("try", "transfusion_review_try")? == "ok orders=4 ids=10 audit=4 publications=4 undone=0 signals=[review=8 orders=4 publications=4]" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg outer rollback after nested try_publish" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("try rollback", "transfusion_review_try_rollback")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+}
+@tag("postgres")
+@timeout(ms: 120000)
+test "review: pg rollback_only savepoint and next transaction" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("undo", "transfusion_review_undo")? == "ok orders=3 ids=8 audit=3 publications=3 undone=0 signals=[review=4 orders=2 publications=2][review=2 orders=3 publications=3]" }
+}
+
+// The shell only orchestrates real Blood processes. The migrations and all
+// database access in the worker go through Transfusion.
+const REVIEW_MIGRATION_APP: str = """
+namespace crash_tests
+pub fn main() fails { sql.Error, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tx.CommitSignal.Ignore } {
+        let url = std.sys.Env.var("DB") ?? ""
+        let mode = std.sys.Env.var("MODE") ?? ""
+        provide { tx.pg.Open(tx.pg.config(url)?) } {
+            if mode == "create" || mode == "drop" {
+                let db = std.sys.Env.var("NAME") ?? ""
+                sql.exec_script("DROP DATABASE IF EXISTS ZZDZZdb WITH (FORCE)")?
+                if mode == "create" { sql.exec_script("CREATE DATABASE ZZDZZdb")? }
+            } else if mode == "held" || mode == "waiting" {
+                let granted = if mode == "held" { "true" } else { "false" }
+                let n = sql.scalar<i64>("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 924164 AND granted = ZZDZZgranted", [])?
+                std.sys.Stdio.write_out("ZZDZZn")?
+            } else if mode == "status" {
+                let n = sql.scalar<i64>("SELECT count(*) FROM kept", [])?
+                let m = sql.scalar<i64>("SELECT count(*) FROM schema_migrations", [])?
+                let half = sql.scalar<i64>("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'half'", [])?
+                std.sys.Stdio.write_out("ZZDZZn/ZZDZZm/ZZDZZhalf")?
+            } else {
+                let steps: Vec<sql.Migration> = [sql.Migration { version: 1, name: "keep", up: "CREATE TABLE kept(id BIGINT); INSERT INTO kept VALUES(1)" }]
+                if mode == "bad" { steps.push(sql.Migration { version: 2, name: "bad", up: "CREATE TABLE half(id BIGINT); SELECT pg_sleep(10); INSERT INTO nowhere VALUES(1)" }) }
+                if mode == "kill" { steps.push(sql.Migration { version: 2, name: "kill", up: "CREATE TABLE half(id BIGINT); SELECT pg_sleep(20)" }) }
+                let result = try { let n = tx.pg.migrate(steps, 924164)?; "ZZDZZn" } catch { _ => "failed" }
+                std.sys.Stdio.write_out(result)?
+            }
+        }
+    }
+}
+"""
+
+const REVIEW_MIGRATION_SCRIPT: str = """
+set -eu
+root=ZZDZZ(pwd)
+tmp=ZZDZZ(mktemp -d)
+trap 'rm -rf "ZZDZZtmp"' EXIT
+mkdir "ZZDZZtmp/checkout"
+git -C "ZZDZZroot" archive HEAD | tar -x -C "ZZDZZtmp/checkout"
+cd "ZZDZZtmp/checkout"
+cat > crash_tests/main.blood <<'BLOOD'
+REVIEW_APP
+BLOOD
+export BLOOD_DB="ZZDZZtmp/store"
+blood pkg fetch
+blood build crash_tests.main -o "ZZDZZtmp/app"
+cd "ZZDZZtmp"
+base=ZZDZZTRANSFUSION_PG_URL
+for fault in bad kill; do
+    name=transfusion_review_migrate_ZZDZZfault
+    DB="ZZDZZbase/postgres" MODE=create NAME="ZZDZZname" ./app
+    export DB="ZZDZZbase/ZZDZZname"
+    MODE="ZZDZZfault" ./app > first & first=ZZDZZ!
+    for i in ZZDZZ(seq 1 100); do
+        [ "ZZDZZ(MODE=held ./app)" -gt 0 ] && break
+        sleep .05
+    done
+    [ "ZZDZZ(MODE=held ./app)" -gt 0 ]
+    MODE=good ./app > second & second=ZZDZZ!
+    MODE=good ./app > third & third=ZZDZZ!
+    for i in ZZDZZ(seq 1 100); do
+        [ "ZZDZZ(MODE=waiting ./app)" -gt 0 ] && break
+        sleep .05
+    done
+    [ "ZZDZZ(MODE=waiting ./app)" -gt 0 ]
+    if [ "ZZDZZfault" = kill ]; then
+        kill -KILL "ZZDZZfirst"
+        code=0
+        wait "ZZDZZfirst" || code=ZZDZZ?
+        [ "ZZDZZcode" = 137 ]
+    else
+        wait "ZZDZZfirst"
+        [ "ZZDZZ(cat first)" = failed ]
+    fi
+    wait "ZZDZZsecond"
+    wait "ZZDZZthird"
+    pair=ZZDZZ(cat second third)
+    state=ZZDZZ(MODE=status ./app)
+    echo "ZZDZZfault: workers=ZZDZZpair state=ZZDZZstate"
+    [ "ZZDZZpair" = 01 ] || [ "ZZDZZpair" = 10 ]
+    [ "ZZDZZstate" = 1/1/0 ]
+    DB="ZZDZZbase/postgres" MODE=drop NAME="ZZDZZname" ./app
+done
+"""
+
+@tag("postgres")
+@timeout(ms: 600000)
+test "review: pg migration releases lock after failure and killed process" {
+    provide { std.sys.Host } {
+        let script = REVIEW_MIGRATION_SCRIPT.replace("REVIEW_APP", REVIEW_MIGRATION_APP).replace("ZZDZZ", "$")
+        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script]))?
+    }
+}
+
+const REVIEW_UPGRADE_SCRIPT: str = """
+set -eu
+root=ZZDZZ(pwd)
+tmp=ZZDZZ(mktemp -d)
+trap 'rm -rf "ZZDZZtmp"' EXIT
+mkdir "ZZDZZtmp/old" "ZZDZZtmp/new"
+git -C "ZZDZZroot" archive v0.1.0 | tar -x -C "ZZDZZtmp/old"
+git -C "ZZDZZroot" archive HEAD | tar -x -C "ZZDZZtmp/new"
+cd "ZZDZZtmp/old"
+export BLOOD_DB="ZZDZZtmp/old-store"
+blood pkg fetch
+blood build crash_tests.main -o "ZZDZZtmp/old-app"
+# Upgrade the same application to the new local workspace libraries.
+sed 's/CommitSignal.None/CommitSignal.Ignore/g' crash_tests/main.blood > "ZZDZZtmp/new/crash_tests/main.blood"
+cd "ZZDZZtmp/new"
+export BLOOD_DB="ZZDZZtmp/new-store"
+blood pkg lock
+blood build crash_tests.main -o "ZZDZZtmp/new-app"
+cd "ZZDZZtmp"
+for kind in sqlite postgres; do
+    if [ "ZZDZZkind" = postgres ]; then
+        name=transfusion_review_upgrade
+        DB="ZZDZZTRANSFUSION_PG_URL/postgres" DO=create NAME="ZZDZZname" ./old-app
+        db="ZZDZZTRANSFUSION_PG_URL/ZZDZZname"
+    else
+        db="ZZDZZtmp/upgrade.db"
+    fi
+    DB="ZZDZZdb" DO=setup ./old-app
+    DB="ZZDZZdb" DO=publish JOBS=3 ./old-app
+    before=ZZDZZ(DB="ZZDZZdb" ./old-app)
+    echo "ZZDZZkind before: ZZDZZbefore"
+    [ "ZZDZZbefore" = "first=0 second=0 jobs=0 workers=0 | 3 PUBLISHED attempts=0" ]
+    code=0
+    DB="ZZDZZdb" DO=serve CRASH_AT=during ./old-app || code=ZZDZZ?
+    [ "ZZDZZcode" = 137 ]
+    interrupted=ZZDZZ(DB="ZZDZZdb" ./old-app)
+    echo "ZZDZZkind interrupted: ZZDZZinterrupted"
+    [ "ZZDZZinterrupted" = "first=0 second=0 jobs=0 workers=0 | 1 PROCESSING attempts=1 | 2 PUBLISHED attempts=0" ]
+    DB="ZZDZZdb" DO=serve NAME=upgraded ./new-app
+    after=ZZDZZ(DB="ZZDZZdb" ./new-app)
+    echo "ZZDZZkind after: ZZDZZafter"
+    [ "ZZDZZafter" = "first=3 second=3 jobs=3 workers=1 | 2 COMPLETED attempts=1 | 1 COMPLETED attempts=2 events.LeaseExpired" ]
+    if [ "ZZDZZkind" = postgres ]; then
+        DB="ZZDZZTRANSFUSION_PG_URL/postgres" DO=drop NAME="ZZDZZname" ./new-app
+    fi
+done
+"""
+
+@tag("postgres")
+@timeout(ms: 600000)
+test "review: upgrade unfinished v0.1.0 publications on both databases" {
+    provide { std.sys.Host } {
+        let script = REVIEW_UPGRADE_SCRIPT.replace("ZZDZZ", "$")
+        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script]))?
+    }
+}

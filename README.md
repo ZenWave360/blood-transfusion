@@ -405,7 +405,7 @@ sh check_listeners.sh app.main crash_tests.main  # listeners that no program pro
 sh tests/check_listeners.sh                      # tests the script above
 ```
 
-On Windows, run the scripts in Git Bash. `lib/tx` and `lib/events` are the library, and `lib/tx_pg` is its PostgreSQL part. [docs/spec.md](docs/spec.md) says how it behaves and why, and [docs/event-publication-registry.md](docs/event-publication-registry.md) has the design of the stored publications.
+The PostgreSQL tests build two programs from the last commit and from the tag `v0.1.0`, so they need a clone with its tags. On Windows, run the scripts in Git Bash. `lib/tx` and `lib/events` are the library, and `lib/tx_pg` is its PostgreSQL part. [docs/spec.md](docs/spec.md) says how it behaves and why, and [docs/event-publication-registry.md](docs/event-publication-registry.md) has the design of the stored publications.
 
 ## License
 

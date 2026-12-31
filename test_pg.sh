@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the PostgreSQL tests against a temporary PostgreSQL container, which it removes at the end.
 # With TRANSFUSION_PG_URL set (no database name), it uses that server instead. The tests create
-# and drop databases called transfusion_test_*.
+# and drop databases called transfusion_test_* and transfusion_review_*.
 if [ -z "$TRANSFUSION_PG_URL" ]; then
   id=$(docker run -d --rm -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:16.3) || exit 1
   trap 'docker kill "$id" > /dev/null' EXIT
