@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 (not released yet)
+## v0.2.0 (2026-12-31)
 
 From what the first application found. It needs Blood 0.0.25. The table and `events.SCHEMA_*` do not change.
 
@@ -11,9 +11,9 @@ From what the first application found. It needs Blood 0.0.25. The table and `eve
 - `tx.Current` and `tx.Manager` have one more operation, `rollback_only`. Only a layer of your own for one of them must change.
 - New names: `events.Publication` has `listener` and `attempts` instead of `subscriber_id` and `completion_attempts`, and `tx.CommitSignal.None` is `tx.CommitSignal.Ignore`. The columns of the table keep theirs.
 
-### From v0.1.0 to v0.2.0
+### Upgrade from v0.1.0
 
-Nothing changes in the database. An application of v0.1.0 and one of v0.2.0 can share it.
+**The database does not change,** so there is no migration to write or to run. Unfinished publications stay in the table, and the new version delivers them. One that was being delivered when its process died is tried again when its lease ends. This needs the same names for the listener and the event type as before. An application of v0.1.0 and one of v0.2.0 can share the database.
 
 **1. The version.** Change `rev: "v0.1.0"` to `rev: "v0.2.0"` in every package of the library, run `blood pkg lock`, and copy `check_listeners.sh` again.
 
@@ -61,7 +61,9 @@ Your SQL does not change: the columns are still `subscriber_id` and `completion_
 
 ### New
 
-- `events.try_publish` publishes in a savepoint, and returns the `events.ListenerFailed` of an `InTransaction` listener instead of failing with it. Ignoring the answer does not compile.
+- `events.try_publish` publishes in a savepoint, and returns the `events.ListenerFailed` of an `InTransaction` listener instead of failing with it.
+- The answer of `events.try_publish` is an `events.Tried`, and its `.result()` gives a `Result<(), events.ListenerFailed>`. Ignoring an `events.Tried` does not compile.
+- `tx.Current.rollback_only()` makes the open transaction, or the open savepoint, able only to roll back.
 - `commit_on`, an option of `tx.Transactional`, for errors that commit and still fail.
 - `events.testing.deliver_pending` and `events.testing.publications`, for the tests of an application.
 - `tx.pg.migrate`, for several instances that start together.
