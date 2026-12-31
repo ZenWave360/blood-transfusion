@@ -55,7 +55,7 @@ priv fn most(options: events.DeliveryOptions) -> i64 { std.num.max<i64>(options.
 /// Takes a publication, or nothing when it is not ours, has no attempts left, or another attempt has it or already ended it. The attempt is counted
 /// and committed before the listener runs, so a listener that kills the process still uses up an attempt.
 @derive(tx.Transactional)
-pub fn claim(id: str, known: Vec<Subscription>, options: events.DeliveryOptions) -> Option<Claim> needs { sql.Db } fails { sql.Error } {
+pub fn claim(id: str, known: Vec<Subscription>, options: events.DeliveryOptions) -> Option<Claim> needs { tx.Current, sql.Db } fails { sql.Error } {
     // Many ids can come at once. The text is always the same in one application, so it is prepared once.
     sql"UPDATE event_publication SET status = 'PROCESSING', completion_attempts = completion_attempts + 1, processing_started_at = ${now()}, lease_until = ${from_now(options.lease)}, attempt_token = ${new_id()} WHERE id = $id AND status IN ('PUBLISHED', 'RESUBMITTED') AND completion_attempts < ${most(options)} AND ${ours(known)} RETURNING id, event_id, subscriber_id, event_type, serialized_event, completion_attempts, attempt_token".with_prepare(.Always).returning_opt<Claim>()?
 }
@@ -65,7 +65,7 @@ pub fn complete(c: Claim) -> bool needs { sql.Db } fails { sql.Error } {
 }
 /// The attempt failed. The next one is due after `retry`, or there is none. False when the claim was lost.
 @derive(tx.Transactional)
-pub fn record_failure(c: Claim, error: str, retry: Option<std.time.Duration>) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn record_failure(c: Claim, error: str, retry: Option<std.time.Duration>) -> bool needs { tx.Current, sql.Db } fails { sql.Error } {
     end_attempt(c.id, c.attempt_token, error, retry)?
 }
 priv fn end_attempt(id: str, token: str, error: str, retry: Option<std.time.Duration>) -> bool needs { sql.Db } fails { sql.Error } {
@@ -100,7 +100,7 @@ pub struct Recovered { pub ids: Vec<str>, pub abandoned: Vec<Abandoned> }
 /// used all their attempts. An expired lease was a failed attempt: its process died, or its listener takes too long.
 /// `stale` says whether to look for the ones that nobody attempted. Not while the caller still has old ones to deliver.
 @derive(tx.Transactional)
-pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit: i64, stale: bool) -> Recovered needs { sql.Db } fails { sql.Error } {
+pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit: i64, stale: bool) -> Recovered needs { tx.Current, sql.Db } fails { sql.Error } {
     if known.len() == 0 { return Recovered { ids: [], abandoned: [] } }
     let ours = ours(known)
     for e in sql"SELECT id, attempt_token, completion_attempts FROM ${open_rows()} AND status = 'PROCESSING' AND lease_until <= ${now()} AND $ours ORDER BY lease_until LIMIT $limit ${skip_locked()}".query_as<Expired>()? {
@@ -120,7 +120,7 @@ pub fn recover(known: Vec<Subscription>, options: events.DeliveryOptions, limit:
 }
 /// Deletes completed publications of that age, whatever their listener. True when there may be more.
 @derive(tx.Transactional)
-pub fn delete_completed(age: std.time.Duration, limit: i64) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn delete_completed(age: std.time.Duration, limit: i64) -> bool needs { tx.Current, sql.Db } fails { sql.Error } {
     let old = if on_sqlite() {
         // It finds a time in the index only when the time is a parameter. With `ORDER BY` it would read them all; the index has that order.
         let before = sql"SELECT ${ago(age)}".scalar<i64>()?

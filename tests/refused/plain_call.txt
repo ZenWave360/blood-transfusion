@@ -1,0 +1,6 @@
+needs `tx.Current`
+namespace library_tests
+/// Without `.in_tx`, a function that only writes would run with no transaction.
+@derive(tx.Transactional)
+fn writes() needs { sql.Db, tx.Current } fails { sql.Error } { let _ = sql"DELETE FROM orders".exec()? }
+fn forgets() needs { sql.Db, tx.Manager } fails { sql.Error } { writes()? }

@@ -67,18 +67,18 @@ fn run_pg(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFail
     }
 }
 @derive(tx.Transactional)
-fn killed() needs { sql.Db, Other } fails { sql.Error } {
+fn killed() needs { tx.Current, sql.Db, Other } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let pid = sql.scalar<i64>("SELECT pg_backend_pid()::bigint", [])?
     let _ = Other.count("SELECT count(pg_terminate_backend($pid::int))")
 }
 @derive(tx.Transactional)
-fn slow_statement() needs { sql.Db } fails { sql.Error } {
+fn slow_statement() needs { tx.Current, sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let _ = sql"SELECT 1 FROM pg_sleep(2)".exec()?
 }
 @derive(tx.Transactional)
-fn slow_commit() needs { sql.Db } fails { sql.Error } { let _ = sql"INSERT INTO sleepy(id) VALUES(1)".exec()? }
+fn slow_commit() needs { tx.Current, sql.Db } fails { sql.Error } { let _ = sql"INSERT INTO sleepy(id) VALUES(1)".exec()? }
 /// A deferred trigger that sleeps makes COMMIT itself slow.
 const SLEEPY: str = "CREATE TABLE sleepy(id BIGINT); CREATE FUNCTION doze() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(1); RETURN NULL; END'; CREATE CONSTRAINT TRIGGER doze AFTER INSERT ON sleepy DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION doze()"
 fn cancelled_while(commit: bool) -> str needs { sql.Db, tx.Manager, std.tasks.Tasks } {
@@ -142,7 +142,7 @@ fn hidden() -> str needs { Env } fails { sql.Error } {
     "$out| in_tx=$inside ${state()?}"
 }
 @derive(tx.Transactional)
-fn sneaky() needs { sql.Db } fails { sql.Error } {
+fn sneaky() needs { tx.Current, sql.Db } fails { sql.Error } {
     let _ = n("SELECT sneaky()")?
     let _ = n("SELECT qty FROM stock FOR UPDATE")?
 }

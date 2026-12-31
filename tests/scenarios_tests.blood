@@ -218,20 +218,20 @@ pub fn usable() -> str needs { sql.Db, tx.Manager, events.Publisher, Other } {
 fn noted() -> str needs { tx.Manager } { if (try tx.Manager.remember(tx.Note { topic: "t", id: 1, data: "" })).is_ok() { "yes" } else { "no" } }
 
 @derive(tx.Transactional)
-fn stays() needs { sql.Db, Gate } fails { sql.Error, Stopped } {
+fn stays() needs { tx.Current, sql.Db, Gate } fails { sql.Error, Stopped } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     Gate.wait()?
 }
 fn staying() -> str needs { sql.Db, tx.Manager, Gate } { try { stays.in_tx()?; "ok" } catch { Stopped {} => "stopped", e => "sql $e" } }
 @derive(tx.Transactional)
-fn broken() needs { sql.Db } fails { sql.Error } {
+fn broken() needs { tx.Current, sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
 }
 fn broken_order() -> str needs { sql.Db, tx.Manager } { try { broken.in_tx()?; "ok" } catch { e => "sql $e" } }
 /// The row breaks a constraint that only COMMIT checks.
 @derive(tx.Transactional)
-fn late() needs { sql.Db } fails { sql.Error } {
+fn late() needs { tx.Current, sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let _ = sql"INSERT INTO child(parent) VALUES(77)".exec()?
 }
@@ -266,7 +266,7 @@ fn timed_out() -> str needs { sql.Db, tx.Manager, Gate, Notes, std.tasks.Tasks }
 
 /// The write goes through a repository, and then the use case fails or not.
 @derive(tx.Transactional)
-fn audited(boom: bool) needs { Audit } fails { sql.Error, Boom } {
+fn audited(boom: bool) needs { tx.Current, Audit } fails { sql.Error, Boom } {
     Audit.record(1)?
     if boom { fail Boom {} }
 }
@@ -300,7 +300,7 @@ priv struct Id { id: i64 }
 pub fn ask_now(q: str) -> str needs { sql.Db } { try { let _ = n(q)?; "wrote" } catch { e => "sql $e" } }
 /// The use case fails after the write, so nothing may stay.
 @derive(tx.Transactional)
-fn asked(q: str) needs { Ask } fails { sql.Error, Boom } { let _ = Ask.ask(q)?; fail Boom {} }
+fn asked(q: str) needs { tx.Current, Ask } fails { sql.Error, Boom } { let _ = Ask.ask(q)?; fail Boom {} }
 fn asking(q: str) -> str needs { sql.Db, tx.Manager, std.tasks.Tasks } {
     provide { Ask.Timed } { try { asked.in_tx(q)?; "ok" } catch { Boom {} => "boom", e => "sql $e" } }
 }
@@ -314,7 +314,7 @@ fn startup() -> str needs { Env } fails { sql.Error } {
     "script=$script migrate=$direct in_tx=$joined $r delivered=${events.internal.deliver_pending()?}${statuses()?}"
 }
 @derive(tx.Transactional)
-fn migrated() needs { sql.Db } fails { sql.Error } {
+fn migrated() needs { tx.Current, sql.Db } fails { sql.Error } {
     let _ = sql.migrate([sql.Migration { version: 1, name: "one", up: "CREATE TABLE by_migrate(id BIGINT)" }, sql.Migration { version: 2, name: "two", up: "CREATE TABLE by_migrate_too(id BIGINT)" }])?
 }
 
@@ -431,7 +431,7 @@ fn trying(inside: bool) -> str needs { sql.Db, tx.Manager, Audit, Shop } {
     out.trim().clone()
 }
 @derive(tx.Transactional)
-fn clear() needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM orders".exec()? }
+fn clear() needs { tx.Current, sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM orders".exec()? }
 
 @derive(tx.ReadOnly)
 fn resting() -> i64 needs { sql.Db, Nap } fails { sql.Error, Stopped } { let seen = n("SELECT count(*) FROM orders")?; Nap.nap()?; seen }
@@ -722,7 +722,7 @@ fn second_chance_now() -> str needs { Env } fails { sql.Error, events.ListenerFa
 
 /// Destroys its own savepoint, so its rollback fails and its write is still in the outer transaction.
 @derive(tx.Transactional)
-fn not_undoable(root: u64) needs { sql.Db } fails { sql.Error, Boom } {
+fn not_undoable(root: u64) needs { tx.Current, sql.Db } fails { sql.Error, Boom } {
     let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?
     sql.Db.run_savepoint(root, .Release, 1000001)?
     fail Boom {}
@@ -744,7 +744,7 @@ fn not_undone() -> str needs { Env } fails { sql.Error } {
 
 /// SQLite can end a transaction by itself, with `OR ROLLBACK`. A write after that must not go through on its own.
 @derive(tx.Transactional)
-fn conflicting() needs { sql.Db } fails { sql.Error, Boom } {
+fn conflicting() needs { tx.Current, sql.Db } fails { sql.Error, Boom } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let again = if sql.Db.dialect() is .Sqlite { "INSERT OR ROLLBACK INTO orders(id, qty) VALUES(1, 1)" } else { "INSERT INTO orders(id, qty) VALUES(1, 1)" }
     try { let _ = sql.Db.run(.Auto, .Exec, again, [], 0)? } catch { _ => () }
@@ -1011,14 +1011,14 @@ pub service Canceller { fn cancel(token: std.tasks.CancelToken) }
 pub layer Canceller.Live: Canceller needs { std.tasks.Tasks } { fn cancel(token: std.tasks.CancelToken) { token.cancel() } }
 /// Destroys its own savepoint. Its error then needs a rollback that fails, and its success a release that fails.
 @derive(tx.Transactional)
-fn lowest(root: u64, how: str, token: std.tasks.CancelToken) needs { Canceller, sql.Db } fails { sql.Error, Boom } {
+fn lowest(root: u64, how: str, token: std.tasks.CancelToken) needs { tx.Current, Canceller, sql.Db } fails { sql.Error, Boom } {
     let _ = sql"INSERT INTO audit(id) VALUES(3)".exec()?
     sql.Db.run_savepoint(root, .Release, 1000002)?
     if how == "undone" { fail Boom {} }
     if how == "cancelled" { Canceller.cancel(token) }
 }
 @derive(tx.Transactional)
-fn middle(root: u64, how: str, token: std.tasks.CancelToken) needs { Canceller, sql.Db, tx.Manager } fails { sql.Error } {
+fn middle(root: u64, how: str, token: std.tasks.CancelToken) needs { tx.Current, Canceller, sql.Db, tx.Manager } fails { sql.Error } {
     let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?
     try { lowest.in_tx(root, how, token)? } catch { _ => () }
     let _ = writes_on()

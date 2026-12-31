@@ -1,0 +1,4 @@
+a transactional function must have `tx.Current` in its `needs`
+namespace library_tests
+@derive(tx.Transactional)
+fn writes() needs { sql.Db } fails { sql.Error } { let _ = sql"DELETE FROM orders".exec()? }

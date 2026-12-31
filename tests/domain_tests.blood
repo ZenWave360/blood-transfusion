@@ -127,7 +127,7 @@ pub fn call_out(e: Outside) needs { sql.Db, tx.Manager, Audit, Nap, Notes } fail
     if tries() < e.good_at { fail Boom {} }
 }
 @derive(tx.Transactional)
-fn answered() needs { Audit } fails { sql.Error } { Audit.record(1)? }
+fn answered() needs { tx.Current, Audit } fails { sql.Error } { Audit.record(1)? }
 @derive(tx.Transactional)
 pub fn outside(good_at: u64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } { events.publish(Outside { good_at })? }
 
@@ -178,7 +178,7 @@ pub fn place(id: i64, qty: i64, boom: bool) needs { sql.Db, tx.Current, events.P
 }
 /// Order 1 must survive the caught failure of order 2.
 @derive(tx.Transactional)
-pub fn nested(boom: bool) needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
+pub fn nested(boom: bool) needs { tx.Current, sql.Db, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, Boom } {
     place.in_tx(1, 1, false)?
     try { place.in_tx(2, 1, true)? } catch { Boom {} => (), _ => ? }
     if boom { fail Boom {} }
@@ -218,7 +218,7 @@ pub fn swallowing() needs { sql.Db, tx.Current, events.Publisher } fails { sql.E
 }
 /// The same mistake one level down. This level can go on.
 @derive(tx.Transactional)
-pub fn around_it() -> str needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error } {
+pub fn around_it() -> str needs { tx.Current, sql.Db, tx.Manager, events.Publisher } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let inner = try { swallowing.in_tx()?; "committed" } catch { e => "sql $e" }
     let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
@@ -314,7 +314,7 @@ pub fn reading(what: str) -> i64 needs { sql.Db, Audit, Shop } fails { sql.Error
 }
 /// Reads its own uncommitted order from a read-only function, and can write again after it.
 @derive(tx.Transactional)
-pub fn reads_inside(what: str) -> str needs { sql.Db, tx.Manager, Audit, Shop } fails { sql.Error } {
+pub fn reads_inside(what: str) -> str needs { tx.Current, sql.Db, tx.Manager, Audit, Shop } fails { sql.Error } {
     let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
     let r = try { "saw ${reading.in_tx(what)?}" } catch { sql.Error.Transaction => "refused", _ => "other" }
     Audit.record(2)?

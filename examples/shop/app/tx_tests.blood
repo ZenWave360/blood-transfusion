@@ -69,7 +69,7 @@ fn rejects(id: i64) needs { Orders } {
 }
 
 @derive(tx.Transactional)
-fn place_order(id: i64, ok: bool) needs { sql.Db } fails { sql.Error, Rejected } {
+fn place_order(id: i64, ok: bool) needs { tx.Current, sql.Db } fails { sql.Error, Rejected } {
     let _ = sql"INSERT INTO orders(id) VALUES($id)".exec()?
     if !ok { fail Rejected {} }
 }

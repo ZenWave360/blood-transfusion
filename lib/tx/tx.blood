@@ -27,7 +27,8 @@ pub service Manager {
     fn rollback_only()
 }
 
-/// On a function, writes `<name>.in_tx`.
+/// On a function, writes `<name>.in_tx`. The function needs `tx.Current`, also when it does not use it: only an open transaction
+/// provides it, so forgetting `.in_tx` does not compile. Called without `.in_tx` inside a transaction, it is part of that one.
 @deriver(derive_tx, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin, commit, abort, Current, Manager, sql.Db])
 pub trait Transactional {}
 /// On a function that only reads, writes `<name>.in_tx`: all its reads see the same snapshot, and it cannot write or publish.
@@ -53,6 +54,9 @@ priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
         if std.meta.def_info(s, d).path == "std.tasks.Tasks" { return .Refuse { field: "", reason: "a transactional function cannot start tasks" } }
     }
     let reads = std.meta.def_info(s, s.trait_def).name == "ReadOnly"
+    if !reads && !sig.needs.any({ d => d.id == s.uses[4].id }) {
+        return .Refuse { field: "", reason: "a transactional function must have `tx.Current` in its `needs`, so that a call without `.in_tx` outside a transaction does not compile" }
+    }
     for d in sig.needs {
         if reads && (d.id == s.uses[4].id || d.id == s.uses[5].id) { return .Refuse { field: "", reason: "a read-only function cannot publish or call an `in_tx` function" } }
     }

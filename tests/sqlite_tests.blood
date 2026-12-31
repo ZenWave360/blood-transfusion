@@ -104,12 +104,12 @@ layer UndoFails: sql.Db needs { sql.Db } {
     fn rollback(id: u64) fails { sql.Error } { sql.Db.rollback(id)? }
 }
 @derive(tx.Transactional)
-fn keeps_going() needs { sql.Db, tx.Manager } fails { sql.Error, Boom } {
+fn keeps_going() needs { tx.Current, sql.Db, tx.Manager } fails { sql.Error, Boom } {
     let _ = sql"INSERT INTO audit(id) VALUES(1)".exec()?
     try { auditing_twice.in_tx()? } catch { Boom {} => (), _ => ? }
 }
 @derive(tx.Transactional)
-fn auditing_twice() needs { sql.Db } fails { sql.Error, Boom } { let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?; fail Boom {} }
+fn auditing_twice() needs { tx.Current, sql.Db } fails { sql.Error, Boom } { let _ = sql"INSERT INTO audit(id) VALUES(2)".exec()?; fail Boom {} }
 test "sqlite: the commit fails after a nested rollback that failed" {
     provide { std.sys.Host, std.tasks.PoolTasks, sql.sqlite.Memory, UndoFails, tx.CommitSignal.None, tx.sqlite.Join } {
         sql.exec_script(TABLES)?

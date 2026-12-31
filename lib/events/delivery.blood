@@ -149,7 +149,7 @@ fn attempt_without_tx(c: Claim, upper: Vec<Subscription>) needs { sql.Db, UpperL
     if !complete_alone.in_tx(c)? { fail events.ListenerFailed { listener: c.subscriber_id.clone(), error: "events.LostClaim" } }
 }
 @derive(tx.Transactional)
-fn complete_alone(c: Claim) -> bool needs { sql.Db } fails { sql.Error } { complete(c)? }
+fn complete_alone(c: Claim) -> bool needs { tx.Current, sql.Db } fails { sql.Error } { complete(c)? }
 
 /// The after-commit listeners of this application. Only their publications, with the event type of each one, are claimed.
 pub fn known() -> Vec<Subscription> needs { Listeners, UpperListeners } {
