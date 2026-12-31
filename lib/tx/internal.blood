@@ -183,6 +183,8 @@ pub fn join_rollback(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db
             sql.Db.run_savepoint(s.0, .Release, s.1)?
         }
         .None => {
+            // It already ended, for example with a commit before the function failed. The database must not hear of it again.
+            if !frames.with(|mut all: Vec<Frame>| -> bool { all.any({ f => f.root == id }) }) { fail sql.Error.Transaction }
             let _ = frames.with(|mut all: Vec<Frame>| -> Vec<tx.Note> { close(mut all, id) })
             sql.Db.rollback(id)?
         }

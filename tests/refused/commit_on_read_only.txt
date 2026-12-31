@@ -1,0 +1,5 @@
+unknown attribute key commit_on
+namespace library_tests
+/// A read-only function has nothing to commit.
+@derive(tx.ReadOnly)
+fn f(@tx.ReadOnly(commit_on: "Boom") x: i64) needs { sql.Db } fails { sql.Error, Boom } { let _ = n("SELECT 1")?; if x == 1 { fail Boom {} } }

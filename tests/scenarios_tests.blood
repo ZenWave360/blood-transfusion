@@ -74,6 +74,7 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "a caught listener failure" => "${caught(false, false)?} | nested: ${caught(true, false)?} | nested, in SQL: ${caught(true, true)?}"
         "a caught listener failure, one level down" => "${around_it.in_tx()?} orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
         "trying to publish" => trying_to_publish()?
+        "an error that commits" => "${kept()?} | ${usable()}"
         _ => "no such scenario"
     }
 }
@@ -147,6 +148,7 @@ pub fn expected(name: str) -> str {
         "a caught listener failure" => "sql Error.Transaction orders=0 audit=0 publications=0 | nested: library_tests.Boom orders=2 audit=0 publications=0 | nested, in SQL: sql.Error.UniqueViolation orders=2 audit=0 publications=0"
         "a caught listener failure, one level down" => "sql Error.Transaction orders=2 audit=0 publications=0"
         "trying to publish" => "accepted=false false true orders=2 audit=1 publications=1 | delivered=1 [told true] FAILED:library_tests.Boom audit=1 publications=1"
+        "an error that commits" => "ok: paid 1/1/1 | refused: refused no money 1/1/1 | broken: broken bug 0/0/0 | expired: expired 3 2 c 1/1/1 | late: sql Error.ForeignKeyViolation 0/0/0 | outer fails: refused no money 0/0/0 | outer catches: paid 1/1/1 | $USABLE"
         _ => "?"
     }
 }
@@ -996,6 +998,18 @@ fn caught(nested: bool, in_sql: bool) -> str needs { Env } fails { sql.Error, ev
     "$error orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
 }
 
+/// For each way to fail: the orders and publications another connection sees, and how many signals were sent.
+fn kept() -> str needs { Env } fails { sql.Error } {
+    let out = ""
+    for how in ["ok", "refused", "broken", "expired", "late", "outer fails", "outer catches"] {
+        sql.exec_script("DELETE FROM orders; DELETE FROM event_publication")?
+        let before = times(Notes.all(), "[events.published=")
+        let r = paid(how)
+        if out != "" { out.push(" | ") }
+        out.push("$how: $r ${Other.count("SELECT count(*) FROM orders")}/${Other.count("SELECT count(*) FROM event_publication")}/${times(Notes.all(), "[events.published=") - before}")
+    }
+    out
+}
 /// A refused event leaves nothing. Inside a listener the refusal comes later, and fails the listener.
 fn trying_to_publish() -> str needs { Env } fails { sql.Error } {
     let accepted = trying_three.in_tx()?

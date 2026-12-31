@@ -210,6 +210,33 @@ pub fn going_on(nested: bool, in_sql: bool) -> str needs { sql.Db, tx.Current, t
     caught
 }
 
+/// Fails in every way, and only two of them keep the order.
+pub enum PayError { Refused(str), Broken { why: str } }
+pub struct Expired { pub days: i64, pub notes: Vec<str> = [], pub by: Option<Tagged> = .None }
+@derive(tx.Transactional)
+pub fn pay(id: i64, @tx.Transactional(commit_on: "PayError.Refused, library_tests.Expired") how: str) -> str needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed, PayError, Expired } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES($id, 1)".exec()?
+    events.publish(Tagged { tag: how.clone() })?
+    match how {
+        "refused" => fail PayError.Refused("no money")
+        "broken" => fail PayError.Broken { why: "bug" }
+        "expired" => fail Expired { days: 3, notes: ["a", "b"], by: .Some(Tagged { tag: "c" }) }
+        // The database refuses the commit, and that is what the caller must know.
+        "late" => { let _ = sql"INSERT INTO child(parent) VALUES(77)".exec()?; fail PayError.Refused("no money") }
+        _ => "paid"
+    }
+}
+/// Its transaction decides, whatever `pay` chose: it fails with the same error, or catches it.
+@derive(tx.Transactional)
+pub fn paying(id: i64, catches: bool) needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error, events.ListenerFailed, PayError, Expired } {
+    try { let _ = pay.in_tx(id, "refused")? } catch { PayError.Refused(v) => { if !catches { fail PayError.Refused(v.clone()) } }, _ => ? }
+}
+pub fn paid(how: str) -> str needs { sql.Db, tx.Manager, events.Publisher } {
+    try {
+        match how { "outer fails" => { paying.in_tx(1, false)?; "paid" }, "outer catches" => { paying.in_tx(1, true)?; "paid" }, _ => pay.in_tx(1, how)? }
+    } catch { PayError.Refused(v) => "refused $v", PayError.Broken { why } => "broken $why", Expired { days, notes, by } => "expired $days ${notes.len()} ${match by { .Some(t) => t.tag.clone(), .None => "" }}", events.ListenerFailed { error, .. } => error, e => "sql $e" }
+}
+
 /// Catches the failure and does nothing more, so only the commit can refuse.
 @derive(tx.Transactional)
 pub fn swallowing() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error } {

@@ -29,8 +29,15 @@ pub service Manager {
 
 /// On a function, writes `<name>.in_tx`. The function needs `tx.Current`, also when it does not use it: only an open transaction
 /// provides it, so forgetting `.in_tx` does not compile. Called without `.in_tx` inside a transaction, it is part of that one.
-@deriver(derive_tx, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin, commit, abort, Current, Manager, sql.Db])
+/// Any typed error rolls back, except the ones chosen with an option on one of the parameters, because Blood has none for functions:
+/// `fn pay(@tx.Transactional(commit_on: "PaymentRefused") id: i64)`. With those, `in_tx` commits and still fails.
+@deriver(derive_tx, attrs: Options, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin, commit, abort, Current, Manager, sql.Db])
 pub trait Transactional {}
+pub struct Options {
+    /// The errors of the function that commit, separated by commas: a struct, or a variant as `PaymentError.Refused`. The end of the
+    /// name is enough when only one matches. The compiler refuses a name that is not in `fails`.
+    pub commit_on: str = "",
+}
 /// On a function that only reads, writes `<name>.in_tx`: all its reads see the same snapshot, and it cannot write or publish.
 /// From another read-only function, call it without `in_tx`.
 @deriver(derive_tx, outputs: ["fn {T}.in_tx"], uses: [internal.Open, begin_read, commit, abort, Current, Manager, sql.Db])
@@ -45,6 +52,75 @@ priv fn commit(id: u64) needs { sql.Db } fails { sql.Error } { sql.Db.commit(id)
 
 @budget(max_steps: 1000000)
 priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_tx(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+/// An error of the function: a struct, or one variant of an enum.
+priv struct Failure { path: str, def: std.meta.Def, variant: Option<std.meta.Variant>, fields: Vec<std.meta.Field> }
+priv fn failures(s: std.meta.Schema, sig: std.meta.FnSig) -> Vec<Failure> {
+    let out: Vec<Failure> = []
+    for d in sig.fails {
+        let info = std.meta.def_info(s, d)
+        match info.shape {
+            .Enum { variants, .. } => { for v in variants { out.push(Failure { path: "${info.path}.${v.name}", def: d, variant: .Some(v.clone()), fields: v.fields.clone() }) } }
+            .Struct { fields, .. } => out.push(Failure { path: info.path.clone(), def: d, variant: .None, fields: fields.clone() })
+            _ => ()
+        }
+    }
+    out
+}
+/// The errors named in `commit_on`.
+priv fn chosen(s: std.meta.Schema, sig: std.meta.FnSig) -> Vec<Failure> fails { std.meta.Refused } {
+    let out: Vec<Failure> = []
+    let seen = false
+    for p in sig.params {
+        let Option.Some(value) = std.meta.attr(p.attrs, "commit_on")? else { continue }
+        if seen { fail std.meta.Refused { field: p.name.clone(), reason: "write `commit_on` on one parameter only, with all the errors" } }
+        seen = true
+        let std.meta.AttrValue.Str { value: names } = value else { fail std.meta.Refused { field: p.name.clone(), reason: "`commit_on` is a text with the names of errors" } }
+        let all = failures(s, sig)
+        for part in names.split(",") {
+            let name = part.trim()
+            let found: Vec<Failure> = []
+            for f in all { if f.path == name || f.path.ends_with(".$name") { found.push(f.clone()) } }
+            if name == "" || found.len() == 0 { fail std.meta.Refused { field: p.name.clone(), reason: "`commit_on`: `$name` is not an error of this function. Write a struct of its `fails`, or a variant as `PaymentError.Refused`" } }
+            if found.len() > 1 { fail std.meta.Refused { field: p.name.clone(), reason: "`commit_on`: `$name` can be `${found[0].path}` or `${found[1].path}`. Write more of the name" } }
+            if found[0].path.starts_with("sql.Error.") { fail std.meta.Refused { field: p.name.clone(), reason: "`commit_on`: after an error of the database the transaction cannot be trusted to commit" } }
+            out.push(found[0].clone())
+        }
+    }
+    out
+}
+/// Commits, and fails with the same error.
+priv fn keeping(s: std.meta.Schema, mut b: std.meta.Builder, work: std.meta.Expr, errors: Vec<Failure>, id: std.meta.Expr) -> std.meta.Expr {
+    if errors.len() == 0 { return work }
+    let arms: Vec<std.meta.MatchArm> = []
+    for f in errors {
+        let pats: Vec<std.meta.PatField> = []
+        let values: Vec<std.meta.FieldInit> = []
+        for i in 0..f.fields.len() {
+            pats.push(std.meta.PatField { name: f.fields[i].name.clone(), pat: std.meta.push_pat(mut b, std.meta.PatNode.Bind { name: "tx_field_$i" }) })
+            let kept = std.meta.local(mut b, "tx_field_$i")
+            // A copy, because the error may hold a view of an argument.
+            values.push(std.meta.FieldInit { name: f.fields[i].name.clone(), value: quote { $kept.clone() } })
+        }
+        let (pat, again) = match f.variant {
+            .Some(v) => (
+                std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: f.def, variant: v.name.clone(), fields: pats }),
+                if v.positional { std.meta.positional_variant(mut b, f.def, v.name, values) } else { std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: f.def, type_args: [], variant: v.name.clone(), fields: values }) },
+            )
+            .None => (
+                std.meta.push_pat(mut b, std.meta.PatNode.Struct { ty: f.def, fields: pats }),
+                std.meta.push_expr(mut b, std.meta.ExprNode.StructInit { ty: f.def, type_args: [], fields: values }),
+            )
+        }
+        let failing = std.meta.push_expr(mut b, std.meta.ExprNode.Fail { value: again })
+        arms.push(std.meta.arm(mut b, pat, quote { commit($id)?; $failing }))
+    }
+    std.meta.push_expr(mut b, std.meta.ExprNode.Try { body: work, arms, pass_on: true })
+}
+
+priv fn build_tx(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let info = std.meta.def_info(s, s.target)
     let std.meta.DefShape.Fn { sig, .. } = info.shape else {
         return .Refuse { field: "", reason: "only a function can be transactional" }
@@ -68,6 +144,7 @@ priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
     let id = std.meta.local(mut b, "tx_id")
     let layer = std.meta.push_expr(mut b, std.meta.ExprNode.Call { callee: s.uses[0], type_args: [], has_member: false, member: "", args: [std.meta.read_arg(id)] })
     let work = if reads { call } else { std.meta.push_expr(mut b, std.meta.ExprNode.ProvideItems { items: [.Wiring { item: std.meta.read_arg(layer) }], body: call }) }
+    let work = keeping(s, mut b, work, chosen(s, sig)?, id)
     let done = std.meta.local(mut b, "tx_out")
     let finish = quote { commit($id)?; $done }
     let run = std.meta.push_expr(mut b, std.meta.ExprNode.Let { name: "tx_out", ty: sig.return_type, value: work, body: finish })
@@ -79,8 +156,11 @@ priv fn derive_tx(s: std.meta.Schema) -> std.meta.DerivePlan {
     // The caller supplies the joining Db; `tx.Current` comes from here.
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, s.uses[5]), std.meta.named_ty(mut b, s.uses[6])]
     for d in sig.needs { if d.id != s.uses[4].id && d.id != s.uses[5].id && d.id != s.uses[6].id { needs.push(std.meta.named_ty(mut b, d)) } }
+    // The option stays on the function.
+    let params: Vec<std.meta.ParamSig> = []
+    for p in sig.params { params.push(std.meta.ParamSig { name: p.name.clone(), ty: p.ty, convention: p.convention, attrs: [], refined: p.refined.clone() }) }
     std.meta.items(b, [std.meta.Item.Fn {
-        name: "${info.name}.in_tx", params: sig.params.clone(), return_type: sig.return_type,
+        name: "${info.name}.in_tx", params, return_type: sig.return_type,
         needs, overflow: .Default, body,
     }])
 }

@@ -1,0 +1,5 @@
+`Refusd` is not an error of this function
+namespace library_tests
+/// A misspelt error.
+@derive(tx.Transactional)
+fn f(@tx.Transactional(commit_on: "PayError.Broken, Refusd") x: i64) needs { sql.Db, tx.Current } fails { sql.Error, PayError, Boom } { let _ = sql"DELETE FROM orders".exec()?; if x == 1 { fail PayError.Broken { why: "" } }; fail Boom {} }
