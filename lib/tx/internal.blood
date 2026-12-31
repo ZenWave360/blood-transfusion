@@ -4,10 +4,11 @@ namespace tx.internal
 /// Marks a transaction as open. The generated `in_tx` provides it.
 pub layer Open(_id: u64): tx.Current needs { tx.Manager } {
     fn after_commit(note: tx.Note) fails { sql.Error } { tx.Manager.remember(note)? }
+    fn rollback_only() { tx.Manager.rollback_only() }
 }
 /// The open transaction of one task. Only this library reads it.
-pub struct Frame { priv job: u64, priv root: u64, priv read_only: bool, priv broken: bool, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
-priv struct Save { handle: u64, seq: u64, notes: u64, read_only: bool }
+pub struct Frame { priv job: u64, priv root: u64, priv read_only: bool, priv broken: bool, priv undo_only: bool, priv next: u64, priv saves: Vec<Save>, priv notes: Vec<tx.Note> }
+priv struct Save { handle: u64, seq: u64, notes: u64, read_only: bool, undo_only: bool }
 pub fn no_frames() -> std.sync.Mutex<Vec<Frame>> { std.sync.Mutex.new<Vec<Frame>>([]) }
 
 priv fn mine(frames: Vec<Frame>) -> Option<u64> {
@@ -28,6 +29,12 @@ pub fn read_only(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> bool
 priv fn refuses_writes(f: Frame) -> bool {
     if f.read_only { return true }
     for s in f.saves { if s.read_only { return true } }
+    false
+}
+/// Nothing more can be done in it: a rollback failed, or one of its open levels may only roll back.
+priv fn stuck(f: Frame) -> bool {
+    if f.broken || f.undo_only { return true }
+    for s in f.saves { if s.undo_only { return true } }
     false
 }
 priv fn owner(frames: Vec<Frame>, id: u64) -> Option<u64> {
@@ -85,11 +92,11 @@ priv fn same(bs: [u8], a: u64, b: u64, upper: str) -> bool {
     for i in 0..w.len() { if (bs[a + i] & 0xDFu8) != w[i] { return false } }
     true
 }
-/// Where a call must run: `Auto` means the open transaction of this task, if any. Fails when that transaction is broken.
+/// Where a call must run: `Auto` means the open transaction of this task, if any. Fails when that transaction can only roll back.
 pub fn joined(frames: std.sync.Mutex<Vec<Frame>>, scope: sql.TxScope) -> sql.TxScope fails { sql.Error } {
     let at = frames.with(|mut all: Vec<Frame>| -> Option<(u64, bool)> {
         let found: Option<u64> = match scope { .Auto => mine(all), .In(h) => owner(all, h) }
-        match found { .Some(i) => .Some((all[i].root, all[i].broken)), .None => .None }
+        match found { .Some(i) => .Some((all[i].root, stuck(all[i]))), .None => .None }
     })
     match at {
         .Some(f) => { if f.1 { fail sql.Error.Transaction }; .In(f.0) }
@@ -101,6 +108,15 @@ pub fn joined_id(frames: std.sync.Mutex<Vec<Frame>>, id: u64) -> u64 fails { sql
 /// From here on every call in it fails, and only its rollback is left.
 priv fn break_it(frames: std.sync.Mutex<Vec<Frame>>, root: u64) {
     frames.with(|mut all: Vec<Frame>| -> () { if owner(all, root) is .Some(i) { all[i].broken = true } })
+}
+/// The innermost open level can only roll back. When it does, the levels around it can go on.
+pub fn join_rollback_only(frames: std.sync.Mutex<Vec<Frame>>) {
+    frames.with(|mut all: Vec<Frame>| -> () {
+        if mine(all) is .Some(i) {
+            let n = all[i].saves.len()
+            if n > 0 { all[i].saves[n - 1].undo_only = true } else { all[i].undo_only = true }
+        }
+    })
 }
 pub fn in_transaction(frames: std.sync.Mutex<Vec<Frame>>) -> bool { frames.with(|mut all: Vec<Frame>| -> bool { mine(all) is .Some(_) }) }
 
@@ -124,7 +140,7 @@ pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 n
             errdefer { let _ = (try sql.Db.rollback(root)).ok() }
             let _ = sql.Db.run(.In(root), .Exec, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", [], 0)?
         }
-        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, read_only: reads, broken: false, next: 1000000, saves: [], notes: [] }) })
+        frames.with(|mut all: Vec<Frame>| -> () { all.push(Frame { job: std.tasks.job_id(), root, read_only: reads, broken: false, undo_only: false, next: 1000000, saves: [], notes: [] }) })
         root
     } else {
         sql.Db.run_savepoint(open.0, .Save, open.1)?
@@ -136,7 +152,7 @@ pub fn join_begin(frames: std.sync.Mutex<Vec<Frame>>, mode: sql.TxMode) -> u64 n
         // The high bit keeps it apart from the database's own ids, which SQLite counts from 1.
         let handle = std.sync.next_unique_id() | 0x8000_0000_0000_0000u64
         frames.with(|mut all: Vec<Frame>| -> () {
-            if mine(all) is .Some(i) { let at = all[i].notes.len(); all[i].saves.push(Save { handle, seq: open.1, notes: at, read_only: reads }) }
+            if mine(all) is .Some(i) { let at = all[i].notes.len(); all[i].saves.push(Save { handle, seq: open.1, notes: at, read_only: reads, undo_only: false }) }
         })
         handle
     }
@@ -174,7 +190,7 @@ pub fn join_rollback(frames: std.sync.Mutex<Vec<Frame>>, id: u64) needs { sql.Db
 }
 pub fn join_remember(frames: std.sync.Mutex<Vec<Frame>>, note: tx.Note) fails { sql.Error } {
     let ok = frames.with(|mut all: Vec<Frame>| -> bool {
-        match mine(all) { .Some(i) => { if !all[i].broken { all[i].notes.push(note.clone()) }; !all[i].broken }, .None => false }
+        match mine(all) { .Some(i) => { let ok = !stuck(all[i]); if ok { all[i].notes.push(note.clone()) }; ok }, .None => false }
     })
     if !ok { fail sql.Error.Transaction }
 }

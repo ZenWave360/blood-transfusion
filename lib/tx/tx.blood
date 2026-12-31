@@ -11,13 +11,20 @@ pub service CommitSignal { fn committed(notes: Vec<Note>) }
 pub layer CommitSignal.None: CommitSignal { fn committed(_notes: Vec<Note>) {} }
 
 /// The open transaction. Only a transactional function provides it, so needing it outside does not compile.
-pub service Current { fn after_commit(note: Note) fails { sql.Error } }
+pub service Current {
+    fn after_commit(note: Note) fails { sql.Error }
+    /// From here on this transaction can only roll back: whatever else it does fails with `sql.Error.Transaction`, also the commit.
+    /// Inside a nested `in_tx`, only that one.
+    fn rollback_only()
+}
 /// Keeps track of the open transaction. Whoever calls an `in_tx` function needs it. Provided together with the joining `sql.Db`.
 pub service Manager {
     /// Keeps a note until the outermost commit. A rollback, also of a savepoint, forgets it.
     fn remember(note: Note) fails { sql.Error }
     /// Removes and returns this task's notes of one topic, so the signal does not carry them.
     fn take(topic: str) -> Vec<Note>
+    /// See `Current`. Without an open transaction it does nothing.
+    fn rollback_only()
 }
 
 /// On a function, writes `<name>.in_tx`.

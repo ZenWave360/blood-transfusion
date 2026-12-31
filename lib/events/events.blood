@@ -32,11 +32,26 @@ priv fn report_lost() needs { internal.Detached, internal.UpperListeners, std.Lo
 pub struct Worker { priv id: u64 }
 
 /// Needing `tx.Current`, which only `in_tx` provides, is what rejects publishing outside a transaction.
+/// If it fails, the transaction can only roll back, also when the error is caught: a listener may have written half of its
+/// work. To go on after a listener that refuses the event, use `try_publish`.
 pub fn publish<E: Event + std.Json>(e: E) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } {
+    let probe: Option<E> = .None
+    publish_now(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?
+}
+/// Publishes, and says whether every `InTransaction` listener accepted the event. If one failed, for any reason, nothing of
+/// this event stays: neither what its listeners wrote nor its publications. The transaction goes on in both cases.
+/// Inside a listener it is always true: what a listener publishes is delivered after it returns, and a refusal then fails the listener.
+pub fn try_publish<E: Event + std.Json>(e: E) -> bool needs { Publisher, tx.Current, tx.Manager, sql.Db } fails { sql.Error } {
+    let probe: Option<E> = .None
+    try { publish_apart.in_tx(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?; true } catch { ListenerFailed { .. } => false, e => fail e }
+}
+@derive(tx.Transactional)
+priv fn publish_apart(e: internal.Envelope) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } { publish_now(e)? }
+priv fn publish_now(e: internal.Envelope) needs { Publisher, tx.Current } fails { ListenerFailed, sql.Error } {
     // Fails if this transaction can no longer commit. Not every event writes a row, so the database would not say it.
     tx.Current.after_commit(tx.Note { topic: "", id: 0, data: "" })?
-    let probe: Option<E> = .None
-    Publisher.publish_envelope(internal.Envelope { kind: Event.kind(probe), payload: std.json.encode(e) })?
+    errdefer { tx.Current.rollback_only() }
+    Publisher.publish_envelope(e)?
 }
 
 /// The stored delivery that an `AfterCommit` or `AfterCommitWithoutTx` listener is handling. The listener asks for it in its `needs`.

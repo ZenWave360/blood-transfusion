@@ -72,6 +72,8 @@ pub fn run(name: str) -> str needs { Env } fails { sql.Error, events.ListenerFai
         "a publication without a mandatory value" => mandatory()?
         "a nested rollback that fails, two levels down" => "${deeper("undone")?} | ${deeper("kept")?} | ${deeper("cancelled")?}"
         "a caught listener failure" => "${caught(false, false)?} | nested: ${caught(true, false)?} | nested, in SQL: ${caught(true, true)?}"
+        "a caught listener failure, one level down" => "${around_it.in_tx()?} orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
+        "trying to publish" => trying_to_publish()?
         _ => "no such scenario"
     }
 }
@@ -142,7 +144,9 @@ pub fn expected(name: str) -> str {
         "a retry while new events never end" => "new=yes retried=yes"
         "a publication without a mandatory value" => "id=refused event_id=refused subscriber_id=refused event_type=refused serialized_event=refused status=refused completion_attempts=refused publication_date=refused nothing=stored publications=1"
         "a nested rollback that fails, two levels down" => "undone: write=Error.Transaction commit=Error.Transaction left=0 next=1 | kept: write=Error.Transaction commit=Error.Transaction left=0 next=1 | cancelled: write=Error.Transaction commit=Error.Transaction left=0 next=1"
-        "a caught listener failure" => "library_tests.Boom orders=2 audit=1 publications=1 | nested: library_tests.Boom orders=2 audit=0 publications=0 | nested, in SQL: sql.Error.UniqueViolation orders=2 audit=0 publications=0"
+        "a caught listener failure" => "sql Error.Transaction orders=0 audit=0 publications=0 | nested: library_tests.Boom orders=2 audit=0 publications=0 | nested, in SQL: sql.Error.UniqueViolation orders=2 audit=0 publications=0"
+        "a caught listener failure, one level down" => "sql Error.Transaction orders=2 audit=0 publications=0"
+        "trying to publish" => "accepted=false false true orders=2 audit=1 publications=1 | delivered=1 [told true] FAILED:library_tests.Boom audit=1 publications=1"
         _ => "?"
     }
 }
@@ -985,11 +989,20 @@ pub fn watched() -> str needs { events.DeliveryNeeds, Notes } fails { sql.Error,
 
 // The use case catches the failure of an `InTransaction` listener, and commits.
 
-/// Without a nested `in_tx`, what the listener wrote stays, and so does the event for the other listeners.
+/// Without a nested `in_tx` the transaction cannot commit: the listener may have written half of its work.
 fn caught(nested: bool, in_sql: bool) -> str needs { Env } fails { sql.Error, events.ListenerFailed } {
     sql.exec_script("DELETE FROM orders; DELETE FROM audit; DELETE FROM event_publication")?
-    let error = going_on.in_tx(nested, in_sql)?
+    let error = try { going_on.in_tx(nested, in_sql)? } catch { events.ListenerFailed { .. } => "listener", e => "sql $e" }
     "$error orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
+}
+
+/// A refused event leaves nothing. Inside a listener the refusal comes later, and fails the listener.
+fn trying_to_publish() -> str needs { Env } fails { sql.Error } {
+    let accepted = trying_three.in_tx()?
+    let before = "orders=${n("SELECT count(*) FROM orders")?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
+    let done = events.internal.deliver_pending()?
+    let told = if Notes.all().contains("[told true]") { "[told true]" } else { Notes.all() }
+    "accepted=$accepted $before | delivered=$done $told${statuses()?} audit=${n("SELECT count(*) FROM audit")?} publications=${n("SELECT count(*) FROM event_publication")?}"
 }
 
 // A nested rollback that fails, two levels down.

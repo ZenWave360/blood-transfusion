@@ -26,6 +26,7 @@ pub layer Open(config: sql.pg.PoolConfig): sql.Db, tx.Manager needs { tx.CommitS
     fn rollback(id: u64) fails { sql.Error } { provide { sql.pg.Pooled(pool) } { tx.internal.join_rollback(frames, id)? } }
     fn remember(note: tx.Note) fails { sql.Error } { tx.internal.join_remember(frames, note)? }
     fn take(topic: str) -> Vec<tx.Note> { tx.internal.join_take(frames, topic) }
+    fn rollback_only() { tx.internal.join_rollback_only(frames) }
 }
 /// Outside a transaction the server itself refuses writes. PostgreSQL runs a batch as one transaction and ends it even
 /// when it fails, so the connection comes back clean; a `BEGIN` here would stay open after an error.

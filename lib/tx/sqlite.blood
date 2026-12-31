@@ -18,5 +18,6 @@ pub layer Join: sql.Db, tx.Manager needs { sql.Db, tx.CommitSignal } fails { sql
     fn rollback(id: u64) fails { sql.Error } { tx.internal.join_rollback(frames, id)? }
     fn remember(note: tx.Note) fails { sql.Error } { tx.internal.join_remember(frames, note)? }
     fn take(topic: str) -> Vec<tx.Note> { tx.internal.join_take(frames, topic) }
+    fn rollback_only() { tx.internal.join_rollback_only(frames) }
 }
 priv fn only_sqlite() needs { sql.Db } fails { sql.Error } { if !(sql.Db.dialect() is .Sqlite) { fail sql.Error.Usage } }

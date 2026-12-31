@@ -210,8 +210,42 @@ pub fn going_on(nested: bool, in_sql: bool) -> str needs { sql.Db, tx.Current, t
     caught
 }
 
+/// Catches the failure and does nothing more, so only the commit can refuse.
+@derive(tx.Transactional)
+pub fn swallowing() needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(3, 1)".exec()?
+    try { half_done(false)? } catch { events.ListenerFailed { .. } => (), e => fail e }
+}
+/// The same mistake one level down. This level can go on.
+@derive(tx.Transactional)
+pub fn around_it() -> str needs { sql.Db, tx.Manager, events.Publisher } fails { sql.Error } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    let inner = try { swallowing.in_tx()?; "committed" } catch { e => "sql $e" }
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
+    inner
+}
+/// Three events, one refused with an error of its own and one with an error of the database, and work after each one.
+@derive(tx.Transactional)
+pub fn trying_three() -> str needs { sql.Db, tx.Current, tx.Manager, events.Publisher } fails { sql.Error } {
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(1, 1)".exec()?
+    let own = events.try_publish(HalfDone { in_sql: false })?
+    let database = events.try_publish(HalfDone { in_sql: true })?
+    let good = events.try_publish(Wrapped { id: 7 })?
+    let _ = sql"INSERT INTO orders(id, qty) VALUES(2, 1)".exec()?
+    "$own $database $good"
+}
+/// Its listener tries to publish an event that will be refused.
+@derive(std.Json, events.Event)
+pub struct Wrapped { pub id: i64 }
+@derive(events.InTransaction)
+pub fn note_wrapped(e: Wrapped) needs { Audit } fails { sql.Error } { Audit.record(e.id)? }
+@derive(events.AfterCommit)
+pub fn unwrap(_e: Wrapped) needs { sql.Db, tx.Current, tx.Manager, events.Publisher, Notes } fails { sql.Error } {
+    Notes.add("told ${events.try_publish(HalfDone { in_sql: false })?}")
+}
+
 /// `ship` before `count_shipped` and so on: the order only fixes the ids of the publications.
-pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener, number_in_tx.Listener, number_alone.Listener, ask.Listener, book_answer.Listener, tag_answer.Listener, ask_again.Listener, alone_with_it.Listener, stream.Listener, write_and_fail.Listener, after_half_done.Listener }
+pub bundle Modules = { reserve_stock.Listener, audit_order.Listener, ship.Listener, count_shipped.Listener, always_fails.Listener, relay.Listener, on_tag.Listener, follow_up.Listener, writes_alone.Listener, nap.Listener, shake.Listener, call_out.Listener, number_in_tx.Listener, number_alone.Listener, ask.Listener, book_answer.Listener, tag_answer.Listener, ask_again.Listener, alone_with_it.Listener, stream.Listener, write_and_fail.Listener, after_half_done.Listener, note_wrapped.Listener, unwrap.Listener }
 /// The library's tests run the worker's steps by hand, so they publish without `with_delivery`.
 pub layer Publishing: events.Publisher needs { events.internal.Bus, events.internal.UpperListeners } {
     fn publish_envelope(e: events.internal.Envelope) fails { events.ListenerFailed, sql.Error } { events.internal.Bus.publish_envelope(e, events.internal.upper_listeners())? }
