@@ -20,9 +20,20 @@ pub shareable extern service Posix {
     fn getpid() -> i32 = "getpid";
     fn kill(pid: i32, sig: i32) -> i32 = "kill";
 }
-/// Dies when the transaction is already committed and the worker does not know yet.
+/// Dies when a transaction that publishes is already committed and the worker does not know yet.
 pub layer DiesAfterCommit: tx.CommitSignal needs { tx.CommitSignal, Fate } {
-    fn committed(notes: Vec<tx.Note>) { Fate.here("after commit"); tx.CommitSignal.committed(notes) }
+    fn committed(notes: Vec<tx.Note>) { if notes.len() > 0 { Fate.here("after commit") }; tx.CommitSignal.committed(notes) }
+}
+
+/// Its delivery proves that the worker is past its first search of the table. After it, only a commit brings new publications soon.
+@derive(std.Json, events.Event)
+pub struct Ready { pub id: i64 }
+@derive(events.AfterCommit)
+pub fn ready(_e: Ready) {}
+const READY: str = "INSERT INTO event_publication(id, event_id, subscriber_id, event_type, serialized_event, status, completion_attempts, publication_date) VALUES('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', 'crash_tests.ready', 'crash_tests.Ready', '{\"id\":0}', 'PUBLISHED', 0, CURRENT_TIMESTAMP)"
+fn wait_until_ready() needs { sql.Db, std.tasks.Tasks } fails { sql.Error } {
+    while count("SELECT count(*) FROM event_publication WHERE status = 'COMPLETED'")? == 0 { std.tasks.sleep(std.time.millis(10)) ?? break }
+    sql.exec_script("DELETE FROM event_publication")?
 }
 
 /// Two writes, so a half done job would show.
@@ -58,7 +69,7 @@ fn answer(id: i64, question: str) needs { sql.Db, tx.Current, events.Publisher }
 pub fn keep(e: Answer) needs { sql.Db, Fate } fails { sql.Error } {
     let _ = sql"INSERT INTO first_half(job, name) VALUES(${e.id}, ${e.question})".exec()?
 }
-pub bundle Module = { work.Listener, call.Listener, ask.Listener, keep.Listener, trap.Listener }
+pub bundle Module = { ready.Listener, work.Listener, call.Listener, ask.Listener, keep.Listener, trap.Listener }
 
 @derive(tx.Transactional)
 fn publish(jobs: i64, poison: i64, calls: i64, asks: i64) needs { sql.Db, tx.Current, events.Publisher } fails { sql.Error, events.ListenerFailed } {
@@ -81,8 +92,9 @@ fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?
 fn count(q: str) -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>(q, [])? }
 /// Delivers until nothing is left to do.
 fn serve(publishes: bool) needs { events.DeliveryNeeds, std.sys.Env, std.sys.Stdio } fails { sql.Error, events.ListenerFailed } {
+    if publishes { sql.exec_script(READY)? }
     events.with_delivery(OPTIONS) { worker =>
-        if publishes { provide { events.Publisher.WithDelivery(worker) } { say(publishing()) } }
+        if publishes { wait_until_ready()?; provide { events.Publisher.WithDelivery(worker) } { say(publishing()) } }
         for _ in 0..1500 {
             if count("SELECT count(*) FROM event_publication WHERE status NOT IN ('COMPLETED', 'ABANDONED')")? == 0 { break }
             std.tasks.sleep(std.time.millis(10)) ?? break
