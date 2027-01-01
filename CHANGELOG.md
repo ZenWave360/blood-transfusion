@@ -1,5 +1,70 @@
 # Changelog
 
+## v0.2.1
+
+**It needs Blood 0.0.28, and Blood now asks for more:** on PostgreSQL the services `crypto.Crypto` and `tls.Tls`, on SQLite the capability `.Random`, and a `source` in each grant. The [`provide` and the grants before and after](#upgrade-from-v020) are below.
+
+Nothing else changes in Transfusion: the API, the table, `events.SCHEMA_*` and the behaviour are the ones of v0.2.0. For Blood 0.0.25, stay on v0.2.0.
+
+### Upgrade from v0.2.0
+
+**The database does not change.** Unfinished publications of v0.1.0 and v0.2.0 stay in the table, and this version delivers them. One that was being delivered when its process died is tried again when its lease ends.
+
+**1. The versions.** In `package.blood`, change `toolchain: "0.0.25"` to `toolchain: "0.0.28"`, and `rev: "v0.2.0"` to `rev: "v0.2.1"` in every package of the library. Copy `check_listeners.sh` again.
+
+**2. On SQLite,** `.Random` and `source`:
+
+```blood
+// Before
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+
+// After
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+```
+
+`std.sys.Host` already provides `std.sys.Random`. A function of yours that opens the database with `sql.sqlite.Open` or `sql.sqlite.Memory` needs it in its `needs`.
+
+**3. On PostgreSQL,** two dependencies, one grant less, and `source`:
+
+```blood
+// Before
+        Grant { via: ["tx.pg", "sql.pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["tx.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["tx.pg", "sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["tx.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
+
+// After
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+
+        Grant { via: ["tx.pg", "sql.pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["tx.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["tx.pg", "pg", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+```
+
+And in `main`:
+
+```blood
+// Before
+    provide { std.sys.Host, std.tasks.PoolTasks, events.log.Stderr, tx.pg.Open(...), ... } { ... }
+
+// After
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited, events.log.Stderr, tx.pg.Open(...), ... } { ... }
+```
+
+These two are what Blood 0.0.25 used by itself. The README says which others there are.
+
+**4. Run `blood pkg lock`.** It prints the exact line of anything that is still missing. Your other dependencies may ask for more too: that is Blood 0.0.28, not this library.
+
+**5. Migrations on SQLite.** With `sql.migrate` below `tx.sqlite.Join`, a migration that starts with `PRAGMA foreign_keys` now fails with `sql.Error.Usage`. On Blood 0.0.25 it ran, but SQLite ignored that line. Run `sql.migrate` before the joining layer:
+
+```blood
+provide { sql.sqlite.Open("shop.db", .{}) } { let _ = sql.migrate(MIGRATIONS)? }
+provide { sql.sqlite.Open("shop.db", .{}), tx.sqlite.Join, ... } { ... }
+```
+
 ## v0.2.0 (2026-12-31)
 
 From what the first application found. It needs Blood 0.0.25. The table and `events.SCHEMA_*` do not change.
