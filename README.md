@@ -1,10 +1,12 @@
-# Transfusion
+# blood-tx-events
 
 Declarative transactions and a durable event bus for [Blood](https://github.com/anomalyco/blood), on SQLite and PostgreSQL. It is made for modular monoliths, and inspired by the [Spring Modulith event publication registry](https://docs.spring.io/spring-modulith/reference/events.html).
 
+Formerly blood-transfusion.
+
 > **This is v0.2, and Blood itself is pre-alpha.** A new version of Blood can break it, and the API can change. Do not trust it with data that you cannot lose.
 
-| Blood | Transfusion |
+| Blood | blood-tx-events |
 |---|---|
 | 0.0.29 | v0.2.1 |
 | 0.0.25 | v0.2.0 |
@@ -12,11 +14,11 @@ Declarative transactions and a durable event bus for [Blood](https://github.com/
 Each version supports one Blood version, and is checked with that one only. [The changelog](CHANGELOG.md) says how to upgrade.
 
 - **Patch:** support for a new Blood version, or bug fixes. It can require new services or capabilities, when Blood requires them. Its changelog says so in the first line, with the `provide` and the grants before and after.
-- **Minor:** Transfusion's own API changes or grows.
+- **Minor:** The library's own API changes or grows.
 
 ## The problem
 
-Modules in a modular monolith need to communicate without depending on each other. Transfusion lets them exchange events through a transactional event bus. Listeners can run in the same transaction or after it commits. Events for after-commit listeners are stored with the data, so they can be delivered after a restart.
+Modules in a modular monolith need to communicate without depending on each other. blood-tx-events lets them exchange events through a transactional event bus. Listeners can run in the same transaction or after it commits. Events for after-commit listeners are stored with the data, so they can be delivered after a restart.
 
 ## A short example
 
@@ -60,9 +62,9 @@ Package {
     entry: "shop.main"
     toolchain: "0.0.29"
     deps: [
-        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/tx" }, caps: [.Clock] }
-        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/events" }, caps: [.Clock, .Scheduler] }
-        Dep { name: "events.log", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/events_log" }, caps: [.Stdio] }
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "events.log", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/events_log" }, caps: [.Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
@@ -131,10 +133,10 @@ Package {
     entry: "shop.main"
     toolchain: "0.0.29"
     deps: [
-        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/tx" }, caps: [.Clock] }
-        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
-        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/events" }, caps: [.Clock, .Scheduler] }
-        Dep { name: "events.log", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/events_log" }, caps: [.Stdio] }
+        Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/tx" }, caps: [.Clock] }
+        Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/events" }, caps: [.Clock, .Scheduler] }
+        Dep { name: "events.log", source: .Git { url: "https://github.com/ZenWave360/blood-tx-events.git", rev: "v0.2.1", path: "lib/events_log" }, caps: [.Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "crypto", source: .Blood }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
@@ -169,7 +171,7 @@ pub fn main() needs { std.sys.Env } fails { sql.Error, events.ListenerFailed } {
 The same dependencies, from the command line. The commands go in this order, in a project with its own `package.blood`. Blood does not add the grants: copy the `grants` of the section above into `package.blood` just before the last command, or it refuses and prints them.
 
 ```sh
-from=github:ZenWave360/blood-transfusion@v0.2.1
+from=github:ZenWave360/blood-tx-events@v0.2.1
 blood pkg add sql --caps Clock
 blood pkg add $from --path lib/tx --caps Clock
 blood pkg add $from --path lib/events --caps Clock,Scheduler
@@ -409,7 +411,7 @@ They are tested on SQLite and on PostgreSQL. [The specification](docs/spec.md) h
 
 This comparison uses the Spring Modulith documentation for version 2.2.
 
-| | Spring Modulith 2.2 | Transfusion 0.2 |
+| | Spring Modulith 2.2 | blood-tx-events 0.2 |
 |---|---|---|
 | Transactions | `@Transactional`, joins the open one by default | `@derive(tx.Transactional)`, a nested one is a savepoint |
 | Commit and still fail | `noRollbackFor` | `commit_on` |
@@ -426,7 +428,7 @@ This comparison uses the Spring Modulith documentation for version 2.2.
 | Sending events to Kafka and other brokers | yes | no |
 | Checks of the module structure, documentation, test support | yes | no |
 
-Spring Modulith is mature and does much more. Transfusion only covers transactions and events.
+Spring Modulith is mature and does much more. blood-tx-events only covers transactions and events.
 
 ## Ideas for later
 
@@ -446,7 +448,7 @@ blood check
 blood test --skip-tag postgres                   # no server needed
 ./test_pg.sh                                     # starts a temporary PostgreSQL in Docker
 sh tests/refused.sh                              # wrong uses that must not compile
-sh crash_tests/run.sh                            # kills real processes; also on PostgreSQL with TRANSFUSION_PG_URL
+sh crash_tests/run.sh                            # kills real processes; also on PostgreSQL with TX_EVENTS_PG_URL
 sh check_listeners.sh app.main crash_tests.main  # listeners that no program provides
 sh tests/check_listeners.sh                      # tests the script above
 ```

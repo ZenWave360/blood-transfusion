@@ -1,6 +1,6 @@
 # How to support a new version of Blood
 
-One version of Transfusion supports one version of Blood. A new Blood version is a patch here: no new features, and no change of our API beyond what Blood requires. If more seems necessary, stop and decide first.
+One version of blood-tx-events supports one version of Blood. A new Blood version is a patch here: no new features, and no change of our API beyond what Blood requires. If more seems necessary, stop and decide first.
 
 The examples go from Blood 0.0.29 to `NEW`, and from v0.2.1 to `NEXT`.
 
@@ -16,7 +16,7 @@ The examples go from Blood 0.0.29 to `NEW`, and from v0.2.1 to `NEXT`.
 Use a branch and a container with the new version. Do not change the Blood of your machine.
 
 ```sh
-git worktree add ../blood-transfusion-NEXT -b release/NEXT main
+git worktree add ../blood-tx-events-NEXT -b release/NEXT main
 ```
 
 Install Blood in the container as `.github/workflows/ci.yml` does: from the commit of the tag, with the checksum verified by the installer.
@@ -50,7 +50,7 @@ blood check && blood run app.main
 blood test --skip-tag postgres
 ./test_pg.sh
 sh tests/refused.sh
-sh crash_tests/run.sh                            # also with TRANSFUSION_PG_URL
+sh crash_tests/run.sh                            # also with TX_EVENTS_PG_URL
 sh check_listeners.sh app.main crash_tests.main
 sh tests/check_listeners.sh
 ```

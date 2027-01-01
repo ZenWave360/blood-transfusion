@@ -1,4 +1,4 @@
-# Transfusion: specification
+# blood-tx-events: specification
 
 This is how v0.2 behaves, and why. It is checked with Blood 0.0.29, SQLite on disk and PostgreSQL 16.3. For a first look, read the [README](../README.md).
 

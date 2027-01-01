@@ -11,7 +11,7 @@ env:
   BLOOD_VERSION: 0.0.29
   # The commit of its tag v0.0.29. The installer checks the SHA-256 of what it downloads from the release.
   BLOOD_COMMIT: e81cbcb1b714fe58b5f7105029795fb684385674
-  TRANSFUSION_PG_URL: postgres://postgres:postgres@127.0.0.1:5432
+  TX_EVENTS_PG_URL: postgres://postgres:postgres@127.0.0.1:5432
 
 jobs:
   test:
