@@ -1,6 +1,7 @@
+/// Durable event bus for Blood on SQLite and PostgreSQL: events are stored in the transaction that publishes them, and delivered after the commit with retries.
 Package {
     name: "events"
-    version: "0.2.0"
+    version: "0.2.1"
     deps: [
         Dep { name: "tx", caps: [.Clock] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

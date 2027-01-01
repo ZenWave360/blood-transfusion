@@ -2,7 +2,7 @@
 namespace library_tests
 
 fn server(db: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("TRANSFUSION_PG_URL") ?? "postgres://postgres:postgres@127.0.0.1:5432"}/$db" }
-bundle Net = { std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks }
+bundle Net = { std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls, std.tasks.Tasks }
 
 /// Two pools: one for the application, one that only sees committed rows.
 fn on_pg(name: str, db: str, body: str) -> str needs { Net } fails { sql.Error, events.ListenerFailed } {
@@ -18,41 +18,41 @@ fn on_pg(name: str, db: str, body: str) -> str needs { Net } fails { sql.Error, 
     }
 }
 @tag("postgres")
-test "pg: rollback" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("rollback", "transfusion_test_rollback", "")? == expected("rollback") } }
+test "pg: rollback" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("rollback", "transfusion_test_rollback", "")? == expected("rollback") } }
 @tag("postgres")
-test "pg: synchronous failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("synchronous failure", "transfusion_test_synchronous_failure", "")? == expected("synchronous failure") } }
+test "pg: synchronous failure" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("synchronous failure", "transfusion_test_synchronous_failure", "")? == expected("synchronous failure") } }
 @tag("postgres")
-test "pg: commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("commit", "transfusion_test_commit", "")? == expected("commit") } }
+test "pg: commit" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("commit", "transfusion_test_commit", "")? == expected("commit") } }
 @tag("postgres")
-test "pg: nested, inner failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("nested, inner failure", "transfusion_test_nested_inner_failure", "")? == expected("nested, inner failure") } }
+test "pg: nested, inner failure" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("nested, inner failure", "transfusion_test_nested_inner_failure", "")? == expected("nested, inner failure") } }
 @tag("postgres")
-test "pg: nested, outer failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("nested, outer failure", "transfusion_test_nested_outer_failure", "")? == expected("nested, outer failure") } }
+test "pg: nested, outer failure" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("nested, outer failure", "transfusion_test_nested_outer_failure", "")? == expected("nested, outer failure") } }
 @tag("postgres")
-test "pg: delivery fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("delivery fails", "transfusion_test_delivery_fails", "")? == expected("delivery fails") } }
+test "pg: delivery fails" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("delivery fails", "transfusion_test_delivery_fails", "")? == expected("delivery fails") } }
 @tag("postgres")
-test "pg: delivery succeeds" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("delivery succeeds", "transfusion_test_delivery_succeeds", "")? == expected("delivery succeeds") } }
+test "pg: delivery succeeds" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("delivery succeeds", "transfusion_test_delivery_succeeds", "")? == expected("delivery succeeds") } }
 @tag("postgres")
-test "pg: bad rows" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("bad rows", "transfusion_test_bad_rows", "")? == expected("bad rows") } }
+test "pg: bad rows" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("bad rows", "transfusion_test_bad_rows", "")? == expected("bad rows") } }
 @tag("postgres")
-test "pg: independent" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("independent", "transfusion_test_independent", "")? == expected("independent") } }
+test "pg: independent" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("independent", "transfusion_test_independent", "")? == expected("independent") } }
 @tag("postgres")
-test "pg: listener with a nested transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("listener with a nested transaction", "transfusion_test_listener_with_a_nested_transaction", "")? == expected("listener with a nested transaction") } }
+test "pg: listener with a nested transaction" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("listener with a nested transaction", "transfusion_test_listener_with_a_nested_transaction", "")? == expected("listener with a nested transaction") } }
 @tag("postgres")
-test "pg: parallel" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("parallel", "transfusion_test_parallel", "")? == expected("parallel") } }
+test "pg: parallel" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("parallel", "transfusion_test_parallel", "")? == expected("parallel") } }
 @tag("postgres")
-test "pg: after commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after commit", "transfusion_test_after_commit", "")? == expected("after commit") } }
+test "pg: after commit" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after commit", "transfusion_test_after_commit", "")? == expected("after commit") } }
 @tag("postgres")
-test "pg: after rollback" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after rollback", "transfusion_test_after_rollback", "")? == expected("after rollback") } }
+test "pg: after rollback" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after rollback", "transfusion_test_after_rollback", "")? == expected("after rollback") } }
 @tag("postgres")
-test "pg: after typed error" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after typed error", "transfusion_test_after_typed_error", "")? == expected("after typed error") } }
+test "pg: after typed error" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after typed error", "transfusion_test_after_typed_error", "")? == expected("after typed error") } }
 @tag("postgres")
-test "pg: after database error" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after database error", "transfusion_test_after_database_error", "")? == expected("after database error") } }
+test "pg: after database error" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after database error", "transfusion_test_after_database_error", "")? == expected("after database error") } }
 @tag("postgres")
-test "pg: after failed commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after failed commit", "transfusion_test_after_failed_commit", "")? == expected("after failed commit") } }
+test "pg: after failed commit" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after failed commit", "transfusion_test_after_failed_commit", "")? == expected("after failed commit") } }
 @tag("postgres")
-test "pg: after cancellation" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after cancellation", "transfusion_test_after_cancellation", "")? == expected("after cancellation") } }
+test "pg: after cancellation" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after cancellation", "transfusion_test_after_cancellation", "")? == expected("after cancellation") } }
 @tag("postgres")
-test "pg: after timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("after timeout", "transfusion_test_after_timeout", "")? == expected("after timeout") } }
+test "pg: after timeout" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("after timeout", "transfusion_test_after_timeout", "")? == expected("after timeout") } }
 
 // Only on PostgreSQL: the connection dies, or the cancellation arrives while the server is busy.
 
@@ -91,41 +91,41 @@ fn cancelled_while(commit: bool) -> str needs { sql.Db, tx.Manager, std.tasks.Ta
     }
 }
 @tag("postgres")
-test "pg: after losing the connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost connection", "transfusion_test_only_lost", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
+test "pg: after losing the connection" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("lost connection", "transfusion_test_only_lost", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
-test "pg: after a cancellation during a statement" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled statement", "transfusion_test_only_statement", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
+test "pg: after a cancellation during a statement" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("cancelled statement", "transfusion_test_only_statement", "")? == "error left=0 write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
-test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
+test "pg: after a cancellation during the commit" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("cancelled commit", "transfusion_test_only_commit", SLEEPY)? == "error write=sql Error.Transaction 0 noted=no rolled=boom:0 committed=ok:1" } }
 @tag("postgres")
 test "pg: the joining layer refuses a database provided apart" {
-    provide { std.sys.Host, tx.CommitSignal.Ignore } {
+    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, tx.CommitSignal.Ignore } {
         let r = try { provide { sql.pg.Open(tx.pg.config(server("postgres"))?), Audit.Sql } { provide { tx.sqlite.Join } { Audit.record(1)? } }; "ok" } catch { e => "sql $e" }
         assert r == "sql Error.Usage"
     }
 }
 @tag("postgres")
-test "pg: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("independent listener that calls in_tx", "transfusion_test_independent_in_tx", "")? == expected("independent listener that calls in_tx") } }
+test "pg: independent listener that calls in_tx" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("independent listener that calls in_tx", "transfusion_test_independent_in_tx", "")? == expected("independent listener that calls in_tx") } }
 @tag("postgres")
-test "pg: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("repository with a timeout", "transfusion_test_repository_with_a_timeout", "")? == expected("repository with a timeout") } }
+test "pg: repository with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("repository with a timeout", "transfusion_test_repository_with_a_timeout", "")? == expected("repository with a timeout") } }
 @tag("postgres")
-test "pg: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("repository that forks", "transfusion_test_repository_that_forks", "")? == expected("repository that forks") } }
+test "pg: repository that forks" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("repository that forks", "transfusion_test_repository_that_forks", "")? == expected("repository that forks") } }
 @tag("postgres")
-test "pg: query functions that write, outside" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("query functions that write, outside", "transfusion_test_query_functions_that_write_outside", "")? == expected("query functions that write, outside") } }
+test "pg: query functions that write, outside" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("query functions that write, outside", "transfusion_test_query_functions_that_write_outside", "")? == expected("query functions that write, outside") } }
 @tag("postgres")
-test "pg: query functions that write, with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("query functions that write, with a timeout", "transfusion_test_query_functions_that_write_with_a_timeout", "")? == expected("query functions that write, with a timeout") } }
+test "pg: query functions that write, with a timeout" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("query functions that write, with a timeout", "transfusion_test_query_functions_that_write_with_a_timeout", "")? == expected("query functions that write, with a timeout") } }
 @tag("postgres")
-test "pg: schema at startup" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("schema at startup", "transfusion_test_schema_at_startup", "")? == expected("schema at startup") } }
+test "pg: schema at startup" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("schema at startup", "transfusion_test_schema_at_startup", "")? == expected("schema at startup") } }
 @tag("postgres")
-test "pg: independent listener that writes alone" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("independent listener that writes alone", "transfusion_test_independent_listener_that_writes_alone", "")? == expected("independent listener that writes alone") } }
+test "pg: independent listener that writes alone" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("independent listener that writes alone", "transfusion_test_independent_listener_that_writes_alone", "")? == expected("independent listener that writes alone") } }
 @tag("postgres")
-test "pg: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("batches that write", "transfusion_test_batches_that_write", "")? == expected("batches that write") } }
+test "pg: batches that write" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("batches that write", "transfusion_test_batches_that_write", "")? == expected("batches that write") } }
 @tag("postgres")
-test "pg: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("almost the migrations table", "transfusion_test_almost_the_migrations_table", "")? == expected("almost the migrations table") } }
+test "pg: almost the migrations table" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("almost the migrations table", "transfusion_test_almost_the_migrations_table", "")? == expected("almost the migrations table") } }
 
 // Outside a transaction the server refuses every write.
 
 @tag("postgres")
-test "pg: hidden writes" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("hidden writes", "transfusion_test_hidden_writes", SNEAKY)? == "read=ok lock=no insert=no delete=no function=no sequence=no unlock=no | in_tx=ok orders=0 stock=100 audit=1 publications=0" } }
+test "pg: hidden writes" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("hidden writes", "transfusion_test_hidden_writes", SNEAKY)? == "read=ok lock=no insert=no delete=no function=no sequence=no unlock=no | in_tx=ok orders=0 stock=100 audit=1 publications=0" } }
 const SNEAKY: str = "CREATE SEQUENCE seq; CREATE FUNCTION sneaky() RETURNS bigint LANGUAGE sql AS 'INSERT INTO audit(id) VALUES(9) RETURNING id'"
 fn hidden() -> str needs { Env } fails { sql.Error } {
     let out = ""
@@ -149,7 +149,7 @@ fn sneaky() needs { tx.Current, sql.Db } fails { sql.Error } {
 
 /// Each server process is one connection. A failed query must not cost one.
 @tag("postgres")
-test "pg: failed reads keep their connection" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("failed reads", "transfusion_test_failed_reads", "")? == "failed=100 connections=1 next=1 | killed: failed next=1 same=false" } }
+test "pg: failed reads keep their connection" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("failed reads", "transfusion_test_failed_reads", "")? == "failed=100 connections=1 next=1 | killed: failed next=1 same=false" } }
 fn failed_reads() -> str needs { Env } fails { sql.Error } {
     let pids: Vec<i64> = [n("SELECT pg_backend_pid()::bigint")?]
     let failed: u64 = 0
@@ -169,69 +169,69 @@ fn failed_reads() -> str needs { Env } fails { sql.Error } {
 // Delivery.
 
 @tag("postgres")
-test "pg: a block with delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block with delivery", "transfusion_test_a_block_with_delivery", "")? == expected("a block with delivery") } }
+test "pg: a block with delivery" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a block with delivery", "transfusion_test_a_block_with_delivery", "")? == expected("a block with delivery") } }
 @tag("postgres")
-test "pg: a block with delivery that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block with delivery that fails", "transfusion_test_a_block_with_delivery_that_fails", "")? == expected("a block with delivery that fails") } }
+test "pg: a block with delivery that fails" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a block with delivery that fails", "transfusion_test_a_block_with_delivery_that_fails", "")? == expected("a block with delivery that fails") } }
 @tag("postgres")
-test "pg: a block that fails during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block that fails during a listener", "transfusion_test_a_block_that_fails_during_a_listener", "")? == expected("a block that fails during a listener") } }
+test "pg: a block that fails during a listener" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a block that fails during a listener", "transfusion_test_a_block_that_fails_during_a_listener", "")? == expected("a block that fails during a listener") } }
 @tag("postgres")
-test "pg: a block cancelled during a listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block cancelled during a listener", "transfusion_test_a_block_cancelled_during_a_listener", "")? == expected("a block cancelled during a listener") } }
+test "pg: a block cancelled during a listener" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a block cancelled during a listener", "transfusion_test_a_block_cancelled_during_a_listener", "")? == expected("a block cancelled during a listener") } }
 @tag("postgres")
-test "pg: a block without the table" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a block without the table", "transfusion_test_a_block_without_the_table", "")? == expected("a block without the table") } }
+test "pg: a block without the table" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a block without the table", "transfusion_test_a_block_without_the_table", "")? == expected("a block without the table") } }
 @tag("postgres")
-test "pg: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("published while stopping", "transfusion_test_published_while_stopping", "")? == expected("published while stopping") } }
+test "pg: published while stopping" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("published while stopping", "transfusion_test_published_while_stopping", "")? == expected("published while stopping") } }
 @tag("postgres")
-test "pg: publishing without delivery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publishing without delivery", "transfusion_test_publishing_without_delivery", "")? == expected("publishing without delivery") } }
+test "pg: publishing without delivery" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("publishing without delivery", "transfusion_test_publishing_without_delivery", "")? == expected("publishing without delivery") } }
 @tag("postgres")
-test "pg: publishing without delivery or log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publishing without delivery or log", "transfusion_test_publishing_without_delivery_or_log", "")? == expected("publishing without delivery or log") } }
+test "pg: publishing without delivery or log" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("publishing without delivery or log", "transfusion_test_publishing_without_delivery_or_log", "")? == expected("publishing without delivery or log") } }
 @tag("postgres")
-test "pg: read-only snapshot" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only snapshot", "transfusion_test_read_only_snapshot", "")? == expected("read-only snapshot") } }
+test "pg: read-only snapshot" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("read-only snapshot", "transfusion_test_read_only_snapshot", "")? == expected("read-only snapshot") } }
 @tag("postgres")
-test "pg: read-only refuses writes" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only refuses writes", "transfusion_test_read_only_refuses_writes", "")? == expected("read-only refuses writes") } }
+test "pg: read-only refuses writes" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("read-only refuses writes", "transfusion_test_read_only_refuses_writes", "")? == expected("read-only refuses writes") } }
 @tag("postgres")
-test "pg: read-only inside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("read-only inside a transaction", "transfusion_test_read_only_inside_a_transaction", "")? == expected("read-only inside a transaction") } }
+test "pg: read-only inside a transaction" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("read-only inside a transaction", "transfusion_test_read_only_inside_a_transaction", "")? == expected("read-only inside a transaction") } }
 @tag("postgres")
-test "pg: a write during a read-only transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a write during a read-only transaction", "transfusion_test_a_write_during_a_read_only_transaction", "")? == "ok waited=false orders=1" } }
+test "pg: a write during a read-only transaction" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a write during a read-only transaction", "transfusion_test_a_write_during_a_read_only_transaction", "")? == "ok waited=false orders=1" } }
 @tag("postgres")
-test "pg: one claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("one claim", "transfusion_test_one_claim", "")? == expected("one claim") } }
+test "pg: one claim" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("one claim", "transfusion_test_one_claim", "")? == expected("one claim") } }
 @tag("postgres")
-test "pg: lost claim" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("lost claim", "transfusion_test_lost_claim", "")? == expected("lost claim") } }
+test "pg: lost claim" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("lost claim", "transfusion_test_lost_claim", "")? == expected("lost claim") } }
 @tag("postgres")
-test "pg: unknown listener" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("unknown listener", "transfusion_test_unknown_listener", "")? == expected("unknown listener") } }
+test "pg: unknown listener" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("unknown listener", "transfusion_test_unknown_listener", "")? == expected("unknown listener") } }
 @tag("postgres")
-test "pg: no polling" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("no polling", "transfusion_test_no_polling", "")? == expected("no polling") } }
+test "pg: no polling" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("no polling", "transfusion_test_no_polling", "")? == expected("no polling") } }
 @tag("postgres")
-test "pg: full inbox" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("full inbox", "transfusion_test_full_inbox", "")? == expected("full inbox") } }
+test "pg: full inbox" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("full inbox", "transfusion_test_full_inbox", "")? == expected("full inbox") } }
 @tag("postgres")
-test "pg: retries" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retries", "transfusion_test_retries", "")? == expected("retries") } }
+test "pg: retries" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("retries", "transfusion_test_retries", "")? == expected("retries") } }
 @tag("postgres")
-test "pg: abandoned" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("abandoned", "transfusion_test_abandoned", "")? == expected("abandoned") } }
+test "pg: abandoned" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("abandoned", "transfusion_test_abandoned", "")? == expected("abandoned") } }
 @tag("postgres")
-test "pg: recovery" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("recovery", "transfusion_test_recovery", "")? == expected("recovery") } }
+test "pg: recovery" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("recovery", "transfusion_test_recovery", "")? == expected("recovery") } }
 @tag("postgres")
-test "pg: without a transaction" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("without a transaction", "transfusion_test_without_a_transaction", "")? == expected("without a transaction") } }
+test "pg: without a transaction" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("without a transaction", "transfusion_test_without_a_transaction", "")? == expected("without a transaction") } }
 @tag("postgres")
-test "pg: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("delivery data", "transfusion_test_delivery_data", "")? == expected("delivery data") } }
+test "pg: delivery data" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("delivery data", "transfusion_test_delivery_data", "")? == expected("delivery data") } }
 @tag("postgres")
-test "pg: retention" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retention", "transfusion_test_retention", "")? == expected("retention") } }
+test "pg: retention" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("retention", "transfusion_test_retention", "")? == expected("retention") } }
 @tag("postgres")
-test "pg: an answer from outside is published" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an answer from outside is published", "transfusion_test_an_answer_from_outside_is_published", "")? == expected("an answer from outside is published") } }
+test "pg: an answer from outside is published" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("an answer from outside is published", "transfusion_test_an_answer_from_outside_is_published", "")? == expected("an answer from outside is published") } }
 @tag("postgres")
-test "pg: retrying an abandoned publication" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retrying an abandoned publication", "transfusion_test_retrying_an_abandoned_publication", "")? == expected("retrying an abandoned publication") } }
+test "pg: retrying an abandoned publication" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("retrying an abandoned publication", "transfusion_test_retrying_an_abandoned_publication", "")? == expected("retrying an abandoned publication") } }
 @tag("postgres")
-test "pg: retrying while delivering" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("retrying while delivering", "transfusion_test_retrying_while_delivering", "")? == expected("retrying while delivering") } }
+test "pg: retrying while delivering" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("retrying while delivering", "transfusion_test_retrying_while_delivering", "")? == expected("retrying while delivering") } }
 @tag("postgres")
-test "pg: a nested rollback that fails" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a nested rollback that fails", "transfusion_test_a_nested_rollback_that_fails", "")? == expected("a nested rollback that fails") } }
+test "pg: a nested rollback that fails" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a nested rollback that fails", "transfusion_test_a_nested_rollback_that_fails", "")? == expected("a nested rollback that fails") } }
 @tag("postgres")
-test "pg: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught conflict", "transfusion_test_a_caught_conflict", "")? == expected("a caught conflict") } }
+test "pg: a caught conflict" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a caught conflict", "transfusion_test_a_caught_conflict", "")? == expected("a caught conflict") } }
 @tag("postgres")
-test "pg: publications of other applications" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("publications of other applications", "transfusion_test_publications_of_other_applications", "")? == expected("publications of other applications") } }
+test "pg: publications of other applications" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("publications of other applications", "transfusion_test_publications_of_other_applications", "")? == expected("publications of other applications") } }
 @tag("postgres")
-test "pg: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("no attempts left", "transfusion_test_no_attempts_left", "")? == expected("no attempts left") } }
+test "pg: no attempts left" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("no attempts left", "transfusion_test_no_attempts_left", "")? == expected("no attempts left") } }
 @tag("postgres")
-test "pg: recovery during a backlog" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("recovery during a backlog", "transfusion_test_recovery_during_a_backlog", "")? == expected("recovery during a backlog") } }
+test "pg: recovery during a backlog" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("recovery during a backlog", "transfusion_test_recovery_during_a_backlog", "")? == expected("recovery during a backlog") } }
 @tag("postgres")
-test "pg: published while stopping, without a log" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("published while stopping, without a log", "transfusion_test_published_while_stopping_without_a_log", "")? == expected("published while stopping, without a log") } }
+test "pg: published while stopping, without a log" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("published while stopping, without a log", "transfusion_test_published_while_stopping_without_a_log", "")? == expected("published while stopping, without a log") } }
 /// An empty database.
 fn new_db(db: str) needs { Net } fails { sql.Error } {
     provide { sql.pg.Open(tx.pg.config(server("postgres"))?) } {
@@ -246,35 +246,35 @@ fn starts_pg(db: str, by_script: bool) -> str needs { Net } fails { sql.Error } 
     out
 }
 @tag("postgres")
-test "pg: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts", false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
+test "pg: a first and a second start" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert starts_pg("transfusion_test_starts", false)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 @tag("postgres")
-test "pg: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks } { assert starts_pg("transfusion_test_starts_again", true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
+test "pg: a start with the table already there" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert starts_pg("transfusion_test_starts_again", true)? == "applied=2 kept=1 | applied=0 kept=2 | " } }
 @tag("postgres")
-test "pg: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an event without listeners", "transfusion_test_an_event_without_listeners", "")? == expected("an event without listeners") } }
+test "pg: an event without listeners" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("an event without listeners", "transfusion_test_an_event_without_listeners", "")? == expected("an event without listeners") } }
 @tag("postgres")
-test "pg: new events while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("new events while retries never end", "transfusion_test_new_while_retries", "")? == expected("new events while retries never end") } }
+test "pg: new events while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("new events while retries never end", "transfusion_test_new_while_retries", "")? == expected("new events while retries never end") } }
 @tag("postgres")
-test "pg: old rows while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("old rows while retries never end", "transfusion_test_old_while_retries", "")? == expected("old rows while retries never end") } }
+test "pg: old rows while retries never end" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("old rows while retries never end", "transfusion_test_old_while_retries", "")? == expected("old rows while retries never end") } }
 @tag("postgres")
-test "pg: a retry while new events never end" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a retry while new events never end", "transfusion_test_retry_while_new", "")? == expected("a retry while new events never end") } }
+test "pg: a retry while new events never end" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a retry while new events never end", "transfusion_test_retry_while_new", "")? == expected("a retry while new events never end") } }
 @tag("postgres")
-test "pg: a publication without a mandatory value" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a publication without a mandatory value", "transfusion_test_mandatory", "")? == expected("a publication without a mandatory value") } }
+test "pg: a publication without a mandatory value" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a publication without a mandatory value", "transfusion_test_mandatory", "")? == expected("a publication without a mandatory value") } }
 @tag("postgres")
-test "pg: a nested rollback that fails, two levels down" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a nested rollback that fails, two levels down", "transfusion_test_two_levels_down", "")? == expected("a nested rollback that fails, two levels down") } }
+test "pg: a nested rollback that fails, two levels down" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a nested rollback that fails, two levels down", "transfusion_test_two_levels_down", "")? == expected("a nested rollback that fails, two levels down") } }
 @tag("postgres")
-test "pg: a caught listener failure, one level down" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure, one level down", "transfusion_test_caught_below", "")? == expected("a caught listener failure, one level down") } }
+test "pg: a caught listener failure, one level down" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a caught listener failure, one level down", "transfusion_test_caught_below", "")? == expected("a caught listener failure, one level down") } }
 @tag("postgres")
-test "pg: trying to publish" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("trying to publish", "transfusion_test_trying_to_publish", "")? == expected("trying to publish") } }
+test "pg: trying to publish" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("trying to publish", "transfusion_test_trying_to_publish", "")? == expected("trying to publish") } }
 @tag("postgres")
-test "pg: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an error that commits", "transfusion_test_an_error_that_commits", "")? == expected("an error that commits") } }
+test "pg: an error that commits" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("an error that commits", "transfusion_test_an_error_that_commits", "")? == expected("an error that commits") } }
 @tag("postgres")
-test "pg: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("testing an application", "transfusion_test_testing_an_application", "")? == expected("testing an application") } }
+test "pg: testing an application" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("testing an application", "transfusion_test_testing_an_application", "")? == expected("testing an application") } }
 @tag("postgres")
-test "pg: reading publications with SQL" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("reading publications with SQL", "transfusion_test_reading_publications", "")? == expected("reading publications with SQL") } }
+test "pg: reading publications with SQL" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("reading publications with SQL", "transfusion_test_reading_publications", "")? == expected("reading publications with SQL") } }
 @tag("postgres")
-test "pg: an error that commits, without parameters" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("an error that commits, without parameters", "transfusion_test_commits_without_parameters", "")? == expected("an error that commits, without parameters") } }
+test "pg: an error that commits, without parameters" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("an error that commits, without parameters", "transfusion_test_commits_without_parameters", "")? == expected("an error that commits, without parameters") } }
 @tag("postgres")
-test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
+test "pg: a caught listener failure" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert on_pg("a caught listener failure", "transfusion_test_caught_listener", "")? == expected("a caught listener failure") } }
 const STEPS: [sql.Migration; 2] = [sql.Migration { version: 1, name: "events", up: events.SCHEMA_PG }, sql.Migration { version: 2, name: "slow", up: "CREATE TABLE kept(id BIGINT NOT NULL); INSERT INTO kept SELECT 1 FROM pg_sleep(0.3)" }]
 /// Starts the application, on a connection of its own.
 fn instance(bad: bool) -> str needs { sql.Db, tx.Manager } {
@@ -301,7 +301,7 @@ fn migrating(db: str) -> str needs { Net } fails { sql.Error } {
     }
 }
 @tag("postgres")
-test "pg: several instances migrate at the same time" { provide { std.sys.Host, std.tasks.PoolTasks } { assert migrating("transfusion_test_migrating")? == "bad=failed left=0 together=0002 kept=1 again=0" } }
+test "pg: several instances migrate at the same time" { provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert migrating("transfusion_test_migrating")? == "bad=failed left=0 together=0002 kept=1 again=0" } }
 /// The server commits, and its answer to COMMIT gets lost with the connection.
 layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
@@ -337,7 +337,7 @@ layer LosesCommitReply: std.sys.Net needs { std.sys.Net } {
 /// The caller sees an error, the event is stored anyway, and doing it again stores it twice.
 @tag("postgres")
 test "pg: the connection is lost during the commit" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited, std.Log.Null } {
         let db = "transfusion_test_lost_commit"
         new_db(db)?
         provide { sql.pg.Open(tx.pg.config(server(db))?) } { sql.exec_script(events.SCHEMA_PG)?; sql.exec_script("CREATE TABLE kept(id BIGINT NOT NULL)")? }
@@ -353,7 +353,7 @@ test "pg: the connection is lost during the commit" {
 fn ordering() -> str needs { sql.Db, tx.Manager, events.Publisher } { try { order.in_tx(7)?; "ok" } catch { events.ListenerFailed { error, .. } => error, e => "$e" } }
 @tag("postgres")
 test "pg: what the library asks" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } {
         let db = "transfusion_test_watched"
         new_db(db)?
         provide { tx.pg.Open(tx.pg.config(server(db))?), Notes.Memory, LogToNotes, Watched, events.Live, on_tag.Listener } { assert watched()? == "completed=1 searches=1 looks=some without_index=0" }

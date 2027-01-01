@@ -1,4 +1,5 @@
+/// Optional `std.Log` on standard error for the event bus of the package `events`: it prints its warnings and errors.
 Package {
     name: "events.log"
-    version: "0.2.0"
+    version: "0.2.1"
 }

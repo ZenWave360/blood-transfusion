@@ -138,7 +138,7 @@ pub layer Log.Stderr: std.Log needs { std.sys.Stdio } {
 }
 pub fn main() fails { sql.Error, events.ListenerFailed } {
     let (crash_at, me) = provide { std.sys.Host } { (setting("CRASH_AT"), setting("NAME")) }
-    provide { std.sys.Host, std.tasks.PoolTasks, Log.Stderr, Posix, Fate.Of(crash_at, me) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited, Log.Stderr, Posix, Fate.Of(crash_at, me) } {
         let url = std.sys.Env.var("DB") ?? "crash.db"
         if url.starts_with("postgres") {
             provide { tx.pg.Open(tx.pg.config(url)?), events.Live, DiesAfterCommit, Module } { command()? }

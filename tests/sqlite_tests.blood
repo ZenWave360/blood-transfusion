@@ -1,7 +1,7 @@
 namespace library_tests
 
 /// Two connections to a new file: one for the application, one that only sees committed rows.
-fn on_sqlite(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, events.ListenerFailed, std.sys.IoError } {
+fn on_sqlite(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, events.ListenerFailed, std.sys.IoError } {
     let dir = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close_quiet(move dir)
     let path = dir.join("test.db")?
@@ -161,4 +161,16 @@ test "the log for standard error" {
     } }
     assert events.log.line(.Error, "", "it failed", []) == "error: it failed"
     assert events.log.line(.Warn, "shop", "slow", [std.log.Field.Str("who", "me"), std.log.Field.Int("ms", 7), std.log.Field.Bool("again", true)]) == "warn shop: slow who=me ms=7 again=true"
+}
+
+/// `sql.migrate` asks the database to change `foreign_keys` for one transaction. The joining layer does not offer it, and says so.
+fn foreign_keys_migration() -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let r = try { let _ = sql.migrate([sql.Migration { version: 1, name: "one", up: "PRAGMA foreign_keys = OFF; CREATE TABLE one(id BIGINT)" }])?; "ok" } catch { sql.Error.Usage => "usage", _ => "other" }
+    "$r tables=${sql.scalar<i64>("SELECT count(*) FROM sqlite_schema WHERE name = 'one'", [])?}"
+}
+test "sqlite: a migration that changes foreign_keys works only before the joining layer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { tx.CommitSignal.Ignore, sql.sqlite.Memory, tx.sqlite.Join } { assert foreign_keys_migration()? == "usage tables=0" }
+        provide { sql.sqlite.Memory } { assert foreign_keys_migration()? == "ok tables=1" }
+    }
 }
