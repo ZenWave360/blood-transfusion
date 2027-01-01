@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.1
+## v0.2.1 (2027-01-01)
 
 **It needs Blood 0.0.28, and Blood now asks for more:** on PostgreSQL the services `crypto.Crypto` and `tls.Tls`, on SQLite the capability `.Random`, and a `source` in each grant. The [`provide` and the grants before and after](#upgrade-from-v020) are below.
 
