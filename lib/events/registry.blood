@@ -44,7 +44,7 @@ priv fn ours(known: [Subscription]) -> sql.Query {
 }
 priv fn pair(s: Subscription) -> sql.Query { sql"(subscriber_id, event_type) = ${sql.list([s.listener.clone(), s.kind.clone()])}" }
 
-/// The unfinished publications, and the completed ones. The SQLite of Blood 0.0.28 uses a partial index only in a query that
+/// The unfinished publications, and the completed ones. The SQLite of Blood 0.0.29 uses a partial index only in a query that
 /// names it and repeats its condition word for word. Otherwise it reads the whole table.
 pub fn open_rows() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("event_publication INDEXED BY event_publication_open WHERE status <> 'COMPLETED'") } else { sql.frag("event_publication WHERE status <> 'COMPLETED'") } }
 priv fn completed_rows() -> sql.Query needs { sql.Db } { if on_sqlite() { sql.frag("event_publication INDEXED BY event_publication_completed WHERE status = 'COMPLETED'") } else { sql.frag("event_publication WHERE status = 'COMPLETED'") } }

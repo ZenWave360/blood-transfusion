@@ -6,7 +6,7 @@ Declarative transactions and a durable event bus for [Blood](https://github.com/
 
 | Blood | Transfusion |
 |---|---|
-| 0.0.28 | v0.2.1 |
+| 0.0.29 | v0.2.1 |
 | 0.0.25 | v0.2.0 |
 
 Each version supports one Blood version, and is checked with that one only. [The changelog](CHANGELOG.md) says how to upgrade.
@@ -46,7 +46,9 @@ pub bundle Module = { Mailer.Live, send_confirmation.Listener }
 
 ## Installation
 
-You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). Save these two files in an empty directory, and run `blood pkg lock && blood run`.
+You need [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29). Save these two files in an empty directory, and run `blood pkg lock && blood run`.
+
+A newer Blood can refuse a project made for an older one. If yours does, run `blood toolchain install 0.0.29` first, and `export BLOOD_TOOLCHAIN=0.0.29` in that terminal.
 
 ### SQLite
 
@@ -56,7 +58,7 @@ You need [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 Package {
     name: "shop"
     entry: "shop.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: [
         Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/tx" }, caps: [.Clock] }
         Dep { name: "events", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/events" }, caps: [.Clock, .Scheduler] }
@@ -127,7 +129,7 @@ export DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/shop'
 Package {
     name: "shop"
     entry: "shop.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: [
         Dep { name: "tx", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/tx" }, caps: [.Clock] }
         Dep { name: "tx.pg", source: .Git { url: "https://github.com/ZenWave360/blood-transfusion.git", rev: "v0.2.1", path: "lib/tx_pg" }, caps: [.Clock, .Fs, .Net, .Random] }
@@ -204,7 +206,7 @@ The `grants` say what packages that your application does not name may use. Bloo
 
 ## An application with repositories and an HTTP server
 
-`main` provides the program in two steps. The first one has the database, the repositories and the listeners. The second one has the publisher and whatever publishes, such as an HTTP API. It is a function of its own, because Blood 0.0.28 does not accept `with_delivery` directly inside a `provide`:
+`main` provides the program in two steps. The first one has the database, the repositories and the listeners. The second one has the publisher and whatever publishes, such as an HTTP API. It is a function of its own, because Blood 0.0.29 does not accept `with_delivery` directly inside a `provide`:
 
 ```blood
 namespace shop

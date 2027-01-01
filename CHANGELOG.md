@@ -2,7 +2,7 @@
 
 ## v0.2.1 (2027-01-01)
 
-**It needs Blood 0.0.28, and Blood now asks for more:** on PostgreSQL the services `crypto.Crypto` and `tls.Tls`, on SQLite the capability `.Random`, and a `source` in each grant. The [`provide` and the grants before and after](#upgrade-from-v020) are below.
+**It needs Blood 0.0.29, and Blood now asks for more:** on PostgreSQL the services `crypto.Crypto` and `tls.Tls`, on SQLite the capability `.Random`, and a `source` in each grant. The [`provide` and the grants before and after](#upgrade-from-v020) are below.
 
 Nothing else changes in Transfusion: the API, the table, `events.SCHEMA_*` and the behaviour are the ones of v0.2.0. For Blood 0.0.25, stay on v0.2.0.
 
@@ -10,7 +10,7 @@ Nothing else changes in Transfusion: the API, the table, `events.SCHEMA_*` and t
 
 **The database does not change.** Unfinished publications of v0.1.0 and v0.2.0 stay in the table, and this version delivers them. One that was being delivered when its process died is tried again when its lease ends.
 
-**1. The versions.** In `package.blood`, change `toolchain: "0.0.25"` to `toolchain: "0.0.28"`, and `rev: "v0.2.0"` to `rev: "v0.2.1"` in every package of the library. Copy `check_listeners.sh` again.
+**1. The versions.** In `package.blood`, change `toolchain: "0.0.25"` to `toolchain: "0.0.29"`, and `rev: "v0.2.0"` to `rev: "v0.2.1"` in every package of the library. Copy `check_listeners.sh` again.
 
 **2. On SQLite,** `.Random` and `source`:
 
@@ -56,7 +56,7 @@ And in `main`:
 
 These two are what Blood 0.0.25 used by itself. The README says which others there are.
 
-**4. Run `blood pkg lock`.** It prints the exact line of anything that is still missing. Your other dependencies may ask for more too: that is Blood 0.0.28, not this library.
+**4. Run `blood pkg lock`.** It prints the exact line of anything that is still missing. Your other dependencies may ask for more too: that is Blood 0.0.29, not this library.
 
 **5. Migrations on SQLite.** With `sql.migrate` below `tx.sqlite.Join`, a migration that starts with `PRAGMA foreign_keys` now fails with `sql.Error.Usage`. On Blood 0.0.25 it ran, but SQLite ignored that line. Run `sql.migrate` before the joining layer:
 

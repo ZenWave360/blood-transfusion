@@ -2,12 +2,13 @@
 
 One version of Transfusion supports one version of Blood. A new Blood version is a patch here: no new features, and no change of our API beyond what Blood requires. If more seems necessary, stop and decide first.
 
-The examples go from Blood 0.0.28 to `NEW`, and from v0.2.1 to `NEXT`.
+The examples go from Blood 0.0.29 to `NEW`, and from v0.2.1 to `NEXT`.
 
 ## 1. Read what changed
 
 - The release notes of every version in between, and its upgrade guide. They come with the toolchain, in `share/migrations`: `UPGRADE.md` and `api-diff.txt`.
 - Look for what can change our behaviour even if it compiles: `sql` (transactions, savepoints, `sql.Error`, `sql.migrate`), `std.tasks`, cancellation, clocks, derivers and JSON.
+- Look for new versions published while you work. Aim at the last one: a new Blood can refuse projects made for the one before.
 - Look for new operations of `sql.Db`. `tx.sqlite.Join` and `tx.pg.Open` implement that service, and an operation with a default compiles without a word. Decide what each one must do below them.
 
 ## 2. Work apart
@@ -22,8 +23,13 @@ Install Blood in the container as `.github/workflows/ci.yml` does: from the comm
 
 ## 3. Migrate
 
+The new Blood can refuse to work with the old `toolchain`. `BLOOD_TOOLCHAIN=local` skips that, and the lock must be updated before the rewrite:
+
 ```sh
-blood rewrite --from 0.0.28 --to NEW     # review what it changes. It can be nothing
+export BLOOD_TOOLCHAIN=local
+blood pkg update
+blood rewrite --from 0.0.29 --to NEW     # review what it changes, and its notes. It can change nothing
+unset BLOOD_TOOLCHAIN
 ```
 
 1. `workspace.blood`: `toolchain`. Then `blood pkg lock`: it prints the exact dependency or grant that is missing. Repeat until it passes.
