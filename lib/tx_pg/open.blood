@@ -1,7 +1,7 @@
 /// Opens PostgreSQL and joins transactions in one layer: the original `sql.Db` never leaves it.
 namespace tx.pg
 
-pub layer Open(config: sql.pg.PoolConfig): sql.Db, tx.Manager needs { tx.CommitSignal, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
+pub layer Open(config: sql.pg.PoolConfig): sql.Db, tx.Manager needs { tx.CommitSignal, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error } {
     let pool: sql.pg.Pool = sql.pg.Pool.open(config)?
     defer sql.pg.Pool.close(move pool)
     let frames: std.sync.Mutex<Vec<tx.internal.Frame>> = tx.internal.no_frames()
@@ -32,7 +32,7 @@ pub layer Open(config: sql.pg.PoolConfig): sql.Db, tx.Manager needs { tx.CommitS
 /// when it fails, so the connection comes back clean; a `BEGIN` here would stay open after an error.
 /// The mark goes before every statement because a `COMMIT` sent as a query would end the first one.
 priv const MARK: str = "SELECT pg_catalog.set_config('transaction_read_only', 'on', true)"
-priv fn reading(pool: sql.pg.Pool, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
+priv fn reading(pool: sql.pg.Pool, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error } {
     let all: Vec<sql.BatchOp> = []
     for op in ops {
         if !(op.kind is .Query) { fail sql.Error.Transaction }

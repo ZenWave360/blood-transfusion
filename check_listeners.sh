@@ -7,7 +7,7 @@
 # A listener in a test file (*_tests.blood) may be provided only by tests.
 # It goes with one version of the library, which it prints first. When you change the `rev` of the library, copy it again.
 # On Windows, run it in Git Bash. BLOOD is the command to use instead of `blood`.
-version=0.2.0
+version=0.2.1
 blood=${BLOOD:-blood}
 echo "check_listeners.sh $version"
 stop() { printf 'check_listeners: %s\n' "$1" >&2; exit 2; }

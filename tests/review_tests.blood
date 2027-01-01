@@ -129,7 +129,7 @@ fn review_run(which: str) -> str needs { Env } fails { sql.Error, events.Listene
     "$result orders=$orders ids=$ids audit=$audit publications=$publications undone=$undone signals=$signals"
 }
 
-fn review_sqlite(which: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, events.ListenerFailed, std.sys.IoError } {
+fn review_sqlite(which: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sql.Error, events.ListenerFailed, std.sys.IoError } {
     let dir = std.r#test.TempDir.new()?
     defer std.r#test.TempDir.close_quiet(move dir)
     let path = dir.join("review.db")?
@@ -182,55 +182,55 @@ test "review: sqlite rollback_only savepoint and next transaction" {
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg nested commit_on outer commits" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("commit", "transfusion_review_commit")? == "boom orders=2 ids=3 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("commit", "tx_events_review_commit")? == "boom orders=2 ids=3 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg nested commit_on outer fails" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("fail", "transfusion_review_fail")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("fail", "tx_events_review_fail")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg nested commit_on outer catches" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("catch", "transfusion_review_catch")? == "ok orders=3 ids=6 audit=3 publications=3 undone=0 signals=[review=6 orders=3 publications=3]" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("catch", "tx_events_review_catch")? == "ok orders=3 ids=6 audit=3 publications=3 undone=0 signals=[review=6 orders=3 publications=3]" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg commit_on cannot override failed publish" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("poison", "transfusion_review_poison")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("poison", "tx_events_review_poison")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg commit_on cannot override SQL failure in publish" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("poison SQL", "transfusion_review_poison_sql")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("poison SQL", "tx_events_review_poison_sql")? == "transaction orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg nested commit_on cannot override failed publish" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("nested poison", "transfusion_review_nested_poison")? == "ok orders=2 ids=4 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("nested poison", "tx_events_review_nested_poison")? == "ok orders=2 ids=4 audit=2 publications=2 undone=0 signals=[review=4 orders=2 publications=2]" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg nested try_publish twice then publish" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("try", "transfusion_review_try")? == "ok orders=4 ids=10 audit=4 publications=4 undone=0 signals=[review=8 orders=4 publications=4]" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("try", "tx_events_review_try")? == "ok orders=4 ids=10 audit=4 publications=4 undone=0 signals=[review=8 orders=4 publications=4]" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg outer rollback after nested try_publish" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("try rollback", "transfusion_review_try_rollback")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("try rollback", "tx_events_review_try_rollback")? == "boom orders=0 ids=0 audit=0 publications=0 undone=0 signals=" }
 }
 @tag("postgres")
 @timeout(ms: 120000)
 test "review: pg rollback_only savepoint and next transaction" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { assert review_pg("undo", "transfusion_review_undo")? == "ok orders=3 ids=8 audit=3 publications=3 undone=0 signals=[review=4 orders=2 publications=2][review=2 orders=3 publications=3]" }
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } { assert review_pg("undo", "tx_events_review_undo")? == "ok orders=3 ids=8 audit=3 publications=3 undone=0 signals=[review=4 orders=2 publications=2][review=2 orders=3 publications=3]" }
 }
 
 // The shell only orchestrates real Blood processes. The migrations and all
-// database access in the worker go through Transfusion.
+// database access in the worker go through blood-tx-events.
 const REVIEW_MIGRATION_APP: str = """
 namespace crash_tests
 pub fn main() fails { sql.Error, std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks, tx.CommitSignal.Ignore } {
+    provide { std.sys.Host, std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited, tx.CommitSignal.Ignore } {
         let url = std.sys.Env.var("DB") ?? ""
         let mode = std.sys.Env.var("MODE") ?? ""
         provide { tx.pg.Open(tx.pg.config(url)?) } {
@@ -274,9 +274,9 @@ export BLOOD_DB="ZZDZZtmp/store"
 blood pkg fetch
 blood build crash_tests.main -o "ZZDZZtmp/app"
 cd "ZZDZZtmp"
-base=ZZDZZTRANSFUSION_PG_URL
+base=ZZDZZTX_EVENTS_PG_URL
 for fault in bad kill; do
-    name=transfusion_review_migrate_ZZDZZfault
+    name=tx_events_review_migrate_ZZDZZfault
     DB="ZZDZZbase/postgres" MODE=create NAME="ZZDZZname" ./app
     export DB="ZZDZZbase/ZZDZZname"
     MODE="ZZDZZfault" ./app > first & first=ZZDZZ!
@@ -326,52 +326,52 @@ set -eu
 root=ZZDZZ(pwd)
 tmp=ZZDZZ(mktemp -d)
 trap 'rm -rf "ZZDZZtmp"' EXIT
-mkdir "ZZDZZtmp/old" "ZZDZZtmp/new"
-git -C "ZZDZZroot" archive v0.1.0 | tar -x -C "ZZDZZtmp/old"
+mkdir "ZZDZZtmp/home" "ZZDZZtmp/new"
+# The old versions need Blood 0.0.25. It goes in a temporary home, so the one of the machine stays as it is.
+old() { HOME="ZZDZZtmp/home" BLOOD_TOOLCHAIN=0.0.25 BLOOD_DB="ZZDZZtmp/store-ZZDZZversion" blood "ZZDZZ@"; }
+HOME="ZZDZZtmp/home" blood toolchain install 0.0.25
 git -C "ZZDZZroot" archive HEAD | tar -x -C "ZZDZZtmp/new"
-cd "ZZDZZtmp/old"
-export BLOOD_DB="ZZDZZtmp/old-store"
-blood pkg fetch
-blood build crash_tests.main -o "ZZDZZtmp/old-app"
-# Upgrade the same application to the new local workspace libraries.
-sed 's/CommitSignal.None/CommitSignal.Ignore/g' crash_tests/main.blood > "ZZDZZtmp/new/crash_tests/main.blood"
-cd "ZZDZZtmp/new"
-export BLOOD_DB="ZZDZZtmp/new-store"
-blood pkg lock
-blood build crash_tests.main -o "ZZDZZtmp/new-app"
-cd "ZZDZZtmp"
+for version in v0.1.0 v0.2.0; do
+cd "ZZDZZtmp"; rm -f old-app new-app upgrade.db*
+mkdir "ZZDZZversion"
+git -C "ZZDZZroot" archive "ZZDZZversion" | tar -x -C "ZZDZZversion"
+(cd "ZZDZZversion" && old pkg fetch && old build crash_tests.main -o "ZZDZZtmp/old-app")
+# The same application with the new libraries. Its changes are the ones that the changelog asks for.
+sed -e 's/CommitSignal.None/CommitSignal.Ignore/g' -e 's/provide { std.sys.Host, std.tasks.PoolTasks,/& crypto.Unaudited, tls.Unaudited,/' "ZZDZZversion/crash_tests/main.blood" > new/crash_tests/main.blood
+(cd new && export BLOOD_DB="ZZDZZtmp/new-store" && blood pkg lock && blood build crash_tests.main -o "ZZDZZtmp/new-app")
 for kind in sqlite postgres; do
     if [ "ZZDZZkind" = postgres ]; then
-        name=transfusion_review_upgrade
-        DB="ZZDZZTRANSFUSION_PG_URL/postgres" DO=create NAME="ZZDZZname" ./old-app
-        db="ZZDZZTRANSFUSION_PG_URL/ZZDZZname"
+        name=tx_events_review_upgrade
+        DB="ZZDZZTX_EVENTS_PG_URL/postgres" DO=create NAME="ZZDZZname" ./old-app
+        db="ZZDZZTX_EVENTS_PG_URL/ZZDZZname"
     else
         db="ZZDZZtmp/upgrade.db"
     fi
     DB="ZZDZZdb" DO=setup ./old-app
     DB="ZZDZZdb" DO=publish JOBS=3 ./old-app
     before=ZZDZZ(DB="ZZDZZdb" ./old-app)
-    echo "ZZDZZkind before: ZZDZZbefore"
+    echo "ZZDZZversion ZZDZZkind before: ZZDZZbefore"
     [ "ZZDZZbefore" = "first=0 second=0 jobs=0 workers=0 | 3 PUBLISHED attempts=0" ]
     code=0
     DB="ZZDZZdb" DO=serve CRASH_AT=during ./old-app || code=ZZDZZ?
     [ "ZZDZZcode" = 137 ]
     interrupted=ZZDZZ(DB="ZZDZZdb" ./old-app)
-    echo "ZZDZZkind interrupted: ZZDZZinterrupted"
+    echo "ZZDZZversion ZZDZZkind interrupted: ZZDZZinterrupted"
     [ "ZZDZZinterrupted" = "first=0 second=0 jobs=0 workers=0 | 1 PROCESSING attempts=1 | 2 PUBLISHED attempts=0" ]
     DB="ZZDZZdb" DO=serve NAME=upgraded ./new-app
     after=ZZDZZ(DB="ZZDZZdb" ./new-app)
-    echo "ZZDZZkind after: ZZDZZafter"
+    echo "ZZDZZversion ZZDZZkind after: ZZDZZafter"
     [ "ZZDZZafter" = "first=3 second=3 jobs=3 workers=1 | 2 COMPLETED attempts=1 | 1 COMPLETED attempts=2 events.LeaseExpired" ]
     if [ "ZZDZZkind" = postgres ]; then
-        DB="ZZDZZTRANSFUSION_PG_URL/postgres" DO=drop NAME="ZZDZZname" ./new-app
+        DB="ZZDZZTX_EVENTS_PG_URL/postgres" DO=drop NAME="ZZDZZname" ./new-app
     fi
+done
 done
 """
 
 @tag("postgres")
-@timeout(ms: 600000)
-test "review: upgrade unfinished v0.1.0 publications on both databases" {
+@timeout(ms: 1500000)
+test "review: upgrade unfinished v0.1.0 and v0.2.0 publications on both databases" {
     provide { std.sys.Host } {
         let script = REVIEW_UPGRADE_SCRIPT.replace("ZZDZZ", "$")
         let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script]))?

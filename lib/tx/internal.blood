@@ -44,7 +44,7 @@ priv fn owner(frames: Vec<Frame>, id: u64) -> Option<u64> {
     }
     .None
 }
-/// `sql.migrate` creates its own table outside a transaction. Only that exact text, from Blood 0.0.25, may pass.
+/// `sql.migrate` creates its own table outside a transaction. Only that exact text, from Blood 0.0.29, may pass.
 pub fn creates_migrations_table(kind: sql.BatchKind, s: str, dialect: sql.Dialect) -> bool {
     kind is .Exec && s == if dialect is .Sqlite {
         "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"

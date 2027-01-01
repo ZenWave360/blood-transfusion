@@ -63,7 +63,7 @@ erDiagram
 - https://docs.spring.io/spring-modulith/reference/events.html
 - https://github.com/spring-projects/spring-modulith/issues/796
 
-## 2. Transfusion
+## 2. blood-tx-events
 
 A durable transactional event bus for Blood, inspired by Spring Modulith 2.x.
 

@@ -35,7 +35,7 @@ fn n() -> i64 needs { sql.Db } fails { sql.Error } { sql.scalar<i64>("SELECT cou
 fn setup() needs { sql.Db } fails { sql.Error } { sql.exec_script("CREATE TABLE orders(id INTEGER PRIMARY KEY)")? }
 
 test "transactional layer commits and rolls back" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Orders.Transactional } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Orders.Transactional } {
         setup()?
         Orders.place(1, true)?
         rejects(2)
@@ -43,24 +43,24 @@ test "transactional layer commits and rolls back" {
     }
 }
 test "without it the failed insert stays" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Orders.Live } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Orders.Live } {
         setup()?
         rejects(2)
         assert n()? == 1
     }
 }
 test "naive proxy: the implementation does not join the transaction" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, Orders.Live, Orders.Naive } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Orders.Live, Orders.Naive } {
         setup()?
         let r = try { Orders.place(1, true)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }
         assert r == "sql Error.Busy"
     }
 }
 test "nested: inner failure keeps outer work" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } { setup()?; outer(false)?; assert n()? == 1 }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { setup()?; outer(false)?; assert n()? == 1 }
 }
 test "nested: outer failure undoes inner commit" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } { setup()?; let r = try { outer(true)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }; assert r == "rejected"; assert n()? == 0 }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { setup()?; let r = try { outer(true)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }; assert r == "rejected"; assert n()? == 0 }
 }
 
 fn rejects(id: i64) needs { Orders } {
@@ -74,7 +74,7 @@ fn place_order(id: i64, ok: bool) needs { tx.Current, sql.Db } fails { sql.Error
     if !ok { fail Rejected {} }
 }
 test "derived transactional function" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory, tx.CommitSignal.Ignore, tx.sqlite.Join } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, tx.CommitSignal.Ignore, tx.sqlite.Join } {
         setup()?
         place_order.in_tx(1, true)?
         let r = try { place_order.in_tx(2, false)?; "ok" } catch { Rejected {} => "rejected", e => "sql $e" }

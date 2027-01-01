@@ -1,5 +1,6 @@
+/// Declarative transactions for Blood on SQLite: `@derive(tx.Transactional)` runs a function in a transaction, and repositories join it. PostgreSQL is in the package `tx.pg`.
 Package {
     name: "tx"
-    version: "0.2.0"
+    version: "0.2.1"
     deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
 }

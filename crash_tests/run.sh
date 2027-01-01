@@ -1,7 +1,7 @@
 #!/bin/sh
 # Kills real processes and checks that nothing is lost and nothing is done twice. Run it from the workspace root.
-# SQLite always. PostgreSQL too when TRANSFUSION_PG_URL names a server, like in test_pg.sh. It creates and drops
-# the databases transfusion_crash_*.
+# SQLite always. PostgreSQL too when TX_EVENTS_PG_URL names a server, like in test_pg.sh. It creates and drops
+# the databases tx_events_crash_*.
 dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
 blood build crash_tests.main -o "$dir/app" > "$dir/build" 2>&1 || { cat "$dir/build"; exit 1; }
 bad=0
@@ -11,12 +11,12 @@ expect() { if [ "$2" = "$3" ]; then echo "ok   $kind: $1"; else echo "FAIL $kind
 new() {
   db="$dir/$kind.$1.db"
   if [ $kind = postgres ]; then
-    app DB="$TRANSFUSION_PG_URL/postgres" DO=create NAME="transfusion_crash_$1"
-    db="$TRANSFUSION_PG_URL/transfusion_crash_$1"
+    app DB="$TX_EVENTS_PG_URL/postgres" DO=create NAME="tx_events_crash_$1"
+    db="$TX_EVENTS_PG_URL/tx_events_crash_$1"
   fi
   app DB="$db" DO=setup
 }
-drop() { [ $kind = postgres ] && app DB="$TRANSFUSION_PG_URL/postgres" DO=drop NAME="transfusion_crash_$1"; }
+drop() { [ $kind = postgres ] && app DB="$TX_EVENTS_PG_URL/postgres" DO=drop NAME="tx_events_crash_$1"; }
 
 after_commit() {
   new commit
@@ -86,6 +86,6 @@ all() {
   wait; cat "$dir/$kind".[1-9]
 }
 kind=sqlite; all
-if [ -n "$TRANSFUSION_PG_URL" ]; then kind=postgres; all; fi
+if [ -n "$TX_EVENTS_PG_URL" ]; then kind=postgres; all; fi
 [ -f "$dir/bad" ] && { echo "--- log"; grep -v '^ *#' "$dir/log" | sort | uniq -c | tail -40; exit 1; }
 exit 0
